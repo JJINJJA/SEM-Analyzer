@@ -85,13 +85,37 @@ def auto_calibrate(img: Image.Image, meta: dict | None):
 
 def add_image(name: str, img: Image.Image, meta: dict | None):
     um_per_px, strip = auto_calibrate(img, meta)
+    thumb = img.convert("RGB").copy()
+    thumb.thumbnail((180, 180))
     st.session_state.images[name] = {
         "img": img.convert("RGBA"),
+        "thumb": thumb,
         "meta": meta or {},
         "um_per_px": um_per_px,
         "strip": strip,
     }
     st.session_state.textboxes.setdefault(name, [])
+
+
+def image_card_selector(ss):
+    """Thumbnail card grid for picking the active image (replaces a dropdown)."""
+    names = list(ss.images.keys())
+    ss.setdefault("sel_name", names[0])
+    if ss.sel_name not in names:
+        ss.sel_name = names[0]
+    with st.expander(f"🖼 이미지 선택:  {ss.sel_name}   (총 {len(names)}개)",
+                     expanded=False):
+        per_row = 6
+        for i in range(0, len(names), per_row):
+            cols = st.columns(per_row)
+            for col, nm in zip(cols, names[i:i + per_row]):
+                rec = ss.images[nm]
+                col.image(rec.get("thumb", rec["img"]), use_column_width=True)
+                mark = "🔵 " if nm == ss.sel_name else ("✅ " if rec["um_per_px"] else "⚠️ ")
+                if col.button(f"{mark}{nm}", key=f"pick_{nm}", use_container_width=True):
+                    ss.sel_name = nm
+                    st.rerun()
+    return ss.sel_name
 
 
 # --------------------------------------------------------------------------- #
@@ -357,7 +381,7 @@ def single_tab():
 
     inject_undo_shortcut()
 
-    name = st.selectbox("이미지 선택", list(ss.images.keys()))
+    name = image_card_selector(ss)
     rec = ss.images[name]
     meta = rec["meta"]
 
@@ -455,12 +479,18 @@ def single_tab():
     with left:
         bg = compose_background(rec, opts)
         cw, ch, scale = display_size(bg)
+        draw_key = f"drawing_{name}"
+        ss.setdefault(draw_key, None)
         canvas = st_canvas(
             background_image=bg, drawing_mode=mode_map[mode_kr],
+            initial_drawing=ss[draw_key],
             stroke_width=stroke_width, stroke_color=stroke_color,
             fill_color="#00000000", width=cw, height=ch,
             key=f"main_{name}_{crop}_{strip}", update_streamlit=False,
         )
+        # Persist drawings so they survive mode switches / reruns / crop changes.
+        if canvas.json_data is not None:
+            ss[draw_key] = canvas.json_data
         st.caption("그린 뒤 마우스를 떼면 측정값이 갱신됩니다 · 실행취소 **Ctrl+Z**")
 
         measurements, rows = extract_measurements(
@@ -609,7 +639,7 @@ def montage_tab():
         st.warning("스케일바 생략 (보정 안 됨): " + ", ".join(warn))
 
     montage = build_montage(cells, per_row, cell_w, gap, bg_color)
-    st.image(montage, caption=f"{ss.project} — {len(cells)}장", use_container_width=True)
+    st.image(montage, caption=f"{ss.project} — {len(cells)}장", use_column_width=True)
     st.download_button(
         "⬇️ 몽타주 PNG 다운로드", png_bytes(montage),
         file_name=f"{ss.project}_montage.png", mime="image/png",
