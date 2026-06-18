@@ -11,6 +11,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 import pandas as pd
@@ -104,32 +105,91 @@ def pick_folder_dialog():
     """
     if not sys.platform.startswith("win"):
         return None
-    # A 0-opacity, top-most owner form forces the folder dialog to the front
-    # (otherwise it can open hidden behind the browser and the app appears hung).
-    ps = (
-        "Add-Type -AssemblyName System.Windows.Forms;"
-        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
-        "$o=New-Object System.Windows.Forms.Form;"
-        "$o.TopMost=$true;$o.ShowInTaskbar=$false;$o.Opacity=0;"
-        "$o.Show();$o.Activate();"
-        "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
-        "$d.Description='Select the folder containing SEM images';"
-        "$res=$d.ShowDialog($o);"
-        "$o.Close();"
-        "if($res -eq [System.Windows.Forms.DialogResult]::OK)"
-        "{[Console]::Out.Write($d.SelectedPath)}"
+
+    tmp = tempfile.gettempdir()
+    out_path = os.path.join(tmp, "sem_pick_result.txt")
+    ps_path = os.path.join(tmp, "sem_pick.ps1")
+    log_path = os.path.join(tmp, "sem_pick.log")
+
+    def _log(msg):
+        try:
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(str(msg) + "\n")
+        except Exception:
+            pass
+
+    try:
+        if os.path.exists(out_path):
+            os.remove(out_path)
+    except Exception:
+        pass
+
+    # Run as a .ps1 file (avoids command-line quoting issues). A SetForegroundWindow
+    # P/Invoke on a top-most owner form forces the dialog in front of the browser.
+    # The path is written WITHOUT a BOM so it stays a valid filesystem path.
+    script = (
+        'Add-Type -AssemblyName System.Windows.Forms\n'
+        'Add-Type @"\n'
+        'using System;\n'
+        'using System.Runtime.InteropServices;\n'
+        'public class Fg { [DllImport("user32.dll")] '
+        'public static extern bool SetForegroundWindow(IntPtr h); }\n'
+        '"@\n'
+        '$o = New-Object System.Windows.Forms.Form\n'
+        '$o.TopMost = $true; $o.ShowInTaskbar = $false; $o.Opacity = 0\n'
+        '$o.Show(); $o.Activate(); [Fg]::SetForegroundWindow($o.Handle) | Out-Null\n'
+        '$d = New-Object System.Windows.Forms.FolderBrowserDialog\n'
+        "$d.Description = 'Select SEM image folder'\n"
+        '$r = $d.ShowDialog($o)\n'
+        '$o.Close()\n'
+        'if ($r -eq [System.Windows.Forms.DialogResult]::OK) {\n'
+        f'  [System.IO.File]::WriteAllText("{out_path}", $d.SelectedPath, '
+        '(New-Object System.Text.UTF8Encoding($false)))\n'
+        '}\n'
     )
     try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", ps],
-            capture_output=True, timeout=300,
-        )
-        return result.stdout.decode("utf-8", errors="replace").strip()
-    except Exception:  # noqa: BLE001 - fall back to manual entry
+        with open(ps_path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"write ps EXC: {exc}")
         return None
+
+    # PyInstaller prepends its bundle dir to PATH; strip it so the child
+    # powershell loads system DLLs (a polluted PATH can break .NET/GUI startup).
+    env = dict(os.environ)
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        env["PATH"] = os.pathsep.join(
+            p for p in env.get("PATH", "").split(os.pathsep) if meipass not in p)
+
+    _log(f"=== start meipass={meipass} ===")
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-STA", "-File", ps_path],
+            capture_output=True, timeout=120, env=env,
+        )
+        _log(f"rc={result.returncode} "
+             f"err={result.stderr.decode('utf-8', 'replace')[:600]!r}")
+    except Exception as exc:  # noqa: BLE001
+        _log(f"run EXC {type(exc).__name__}: {exc}")
+        return None
+
+    if os.path.exists(out_path):
+        try:
+            with open(out_path, encoding="utf-8-sig") as fh:
+                sel = fh.read().strip().lstrip("﻿")
+            _log(f"selected={sel!r}")
+            return sel
+        except Exception as exc:  # noqa: BLE001
+            _log(f"read EXC: {exc}")
+            return None
+    _log("no result file (cancelled or dialog not shown)")
+    return ""
 
 
 def load_from_folder(folder: str):
+    folder = folder.strip().strip("﻿").strip().strip('"')
     if not os.path.isdir(folder):
         st.error(f"폴더를 찾을 수 없습니다: {folder}")
         return
