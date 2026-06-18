@@ -35,6 +35,7 @@ def main():
     sys.argv = [
         "streamlit", "run", _resource("app.py"),
         "--server.port", PORT,
+        "--server.address", "127.0.0.1",  # loopback only: don't expose on the LAN
         "--server.headless", "true",
         "--global.developmentMode", "false",
         "--browser.gatherUsageStats", "false",
