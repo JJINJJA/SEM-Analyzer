@@ -104,13 +104,20 @@ def pick_folder_dialog():
     """
     if not sys.platform.startswith("win"):
         return None
+    # A 0-opacity, top-most owner form forces the folder dialog to the front
+    # (otherwise it can open hidden behind the browser and the app appears hung).
     ps = (
-        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
         "Add-Type -AssemblyName System.Windows.Forms;"
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+        "$o=New-Object System.Windows.Forms.Form;"
+        "$o.TopMost=$true;$o.ShowInTaskbar=$false;$o.Opacity=0;"
+        "$o.Show();$o.Activate();"
         "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
         "$d.Description='Select the folder containing SEM images';"
-        "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
-        "{Write-Output $d.SelectedPath}"
+        "$res=$d.ShowDialog($o);"
+        "$o.Close();"
+        "if($res -eq [System.Windows.Forms.DialogResult]::OK)"
+        "{[Console]::Out.Write($d.SelectedPath)}"
     )
     try:
         result = subprocess.run(
