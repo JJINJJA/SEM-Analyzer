@@ -49,6 +49,11 @@ streamlit run app.py
 
 Then open the URL it prints (default <http://localhost:8501>).
 
+## Distribute to non-technical users
+
+To ship a double-click `.exe` (no Python needed) or a shareable web link, see
+[PACKAGING.md](PACKAGING.md).
+
 ## Usage
 
 1. **Load images** — in the sidebar, either enter a folder path (Hitachi `.txt`

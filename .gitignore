@@ -8,8 +8,17 @@ venv/
 # Streamlit
 .streamlit/secrets.toml
 
+# PyInstaller build outputs
+build/
+dist/
+dist_linux/
+build_linux/
+build_venv/
+*.exe
+
 # OMC / tooling state
 .omc/
+.memsearch/
 
 # OS / editor
 .DS_Store
