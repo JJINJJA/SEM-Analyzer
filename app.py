@@ -9,6 +9,8 @@ import glob
 import io
 import math
 import os
+import subprocess
+import sys
 import zipfile
 
 import pandas as pd
@@ -94,6 +96,32 @@ def add_image(name: str, img: Image.Image, meta: dict | None):
 # --------------------------------------------------------------------------- #
 # Loading
 # --------------------------------------------------------------------------- #
+def pick_folder_dialog():
+    """Open a native Windows folder picker (the app runs locally).
+
+    Returns the selected path, "" if cancelled, or None if unavailable
+    (e.g. not on Windows — caller should fall back to a text input).
+    """
+    if not sys.platform.startswith("win"):
+        return None
+    ps = (
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+        "Add-Type -AssemblyName System.Windows.Forms;"
+        "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
+        "$d.Description='Select the folder containing SEM images';"
+        "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
+        "{Write-Output $d.SelectedPath}"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", ps],
+            capture_output=True, timeout=300,
+        )
+        return result.stdout.decode("utf-8", errors="replace").strip()
+    except Exception:  # noqa: BLE001 - fall back to manual entry
+        return None
+
+
 def load_from_folder(folder: str):
     if not os.path.isdir(folder):
         st.error(f"폴더를 찾을 수 없습니다: {folder}")
@@ -181,9 +209,21 @@ def sidebar():
         st.subheader("이미지 불러오기")
         mode = st.radio("방식", ["폴더 경로", "파일 업로드"], horizontal=True)
         if mode == "폴더 경로":
-            folder = st.text_input("폴더 경로 (.txt 사이드카 자동 인식)", "")
-            if st.button("📂 불러오기", use_container_width=True) and folder:
-                load_from_folder(folder)
+            st.caption(".txt 사이드카를 자동 인식해 보정까지 됩니다.")
+            if st.button("📁 폴더 찾기", use_container_width=True):
+                picked = pick_folder_dialog()
+                if picked:
+                    ss["picked_folder"] = picked
+                    load_from_folder(picked)
+                elif picked is None:
+                    ss["folder_dialog_na"] = True
+            if ss.get("picked_folder"):
+                st.caption(f"선택됨: {ss['picked_folder']}")
+            if ss.get("folder_dialog_na"):
+                st.caption("⚠️ 폴더 선택 창은 Windows에서만 열립니다. 아래에 직접 입력하세요.")
+                folder = st.text_input("폴더 경로 직접 입력", "")
+                if st.button("📂 이 경로 불러오기", use_container_width=True) and folder:
+                    load_from_folder(folder)
         else:
             files = st.file_uploader(
                 "이미지 + (선택) .txt", accept_multiple_files=True,
