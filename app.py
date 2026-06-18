@@ -548,19 +548,51 @@ def single_tab():
         cw, ch, scale = display_size(bg)
 
         draw_key = f"drawing_{name}"
-        lastmode_key = f"lastmode_{name}"
         ss.setdefault(draw_key, None)
-        # drawable-canvas clears its objects when drawing_mode changes, so restore
-        # them via initial_drawing ONLY on the render where the mode just switched
-        # (passing it on every render would reset shapes mid-draw with live updates).
-        mode_changed = ss.get(lastmode_key) != mode_kr
-        ss[lastmode_key] = mode_kr
+        # drawable-canvas wipes its objects when drawing_mode (or crop) changes, and
+        # its frontend reloads initial_drawing whenever that prop changes — so the
+        # old trick of toggling initial_drawing back to None silently cleared the
+        # canvas. Instead: bump a generation counter in the canvas `key` on every
+        # mode/crop change (forcing a clean remount) and seed it with a snapshot of
+        # the current drawing that stays FROZEN for that generation's lifetime.
+        # Frozen snapshot => live strokes aren't reverted mid-draw; remount => the
+        # drawing is reliably restored after the switch.
+        gen_key, snap_key, sig_key = f"gen_{name}", f"snap_{name}", f"sig_{name}"
+        canvas_sig = (mode_kr, crop, strip)
+        if ss.get(sig_key) != canvas_sig:
+            ss[sig_key] = canvas_sig
+            ss[snap_key] = dict(ss[draw_key]) if ss[draw_key] else None
+            ss[gen_key] = ss.get(gen_key, 0) + 1
+
+        # Display-res copy of the background (cached; resize only when bg changes).
+        # We feed this to the canvas instead of the full-res bg: smaller = faster
+        # live updates, and it's where we bake the measurement label.
+        if ss.get("_dispbg_sig") == bg_sig and "_dispbg" in ss:
+            disp_base = ss["_dispbg"]
+        else:
+            disp_base = bg.resize((cw, ch)) if (cw, ch) != bg.size else bg.copy()
+            ss["_dispbg_sig"], ss["_dispbg"] = bg_sig, disp_base
+
+        # Bake the measured length/diameter onto the canvas background so the value
+        # shows on the drawing itself (not only in the "5. 출력" preview). Uses the
+        # drawing persisted from the previous rerun; update_streamlit=True makes
+        # each new stroke trigger a rerun, so the label appears as you draw.
+        canvas_bg = disp_base
+        if show_len and rec["um_per_px"]:
+            live_meas, _ = extract_measurements(ss[draw_key], scale, rec["um_per_px"])
+            if live_meas:
+                disp_meas = [{**m, "mx": m["mx"] * scale, "my": m["my"] * scale}
+                             for m in live_meas]
+                canvas_bg = im.draw_measurement_labels(
+                    disp_base.copy(), disp_meas, stroke_color,
+                    font_size=max(15, int(28 * scale)))
+
         canvas = st_canvas(
-            background_image=bg, drawing_mode=mode_map[mode_kr],
-            initial_drawing=dict(ss[draw_key]) if (mode_changed and ss[draw_key]) else None,
+            background_image=canvas_bg, drawing_mode=mode_map[mode_kr],
+            initial_drawing=ss.get(snap_key),
             stroke_width=stroke_width, stroke_color=stroke_color,
             fill_color="#00000000", width=cw, height=ch,
-            key=f"main_{name}_{crop}_{strip}", update_streamlit=True,
+            key=f"main_{name}_{ss[gen_key]}", update_streamlit=True,
         )
         if canvas.json_data is not None and canvas.json_data.get("objects"):
             ss[draw_key] = canvas.json_data
