@@ -14,7 +14,27 @@ import zipfile
 import pandas as pd
 import streamlit as st
 from PIL import Image
-from streamlit_drawable_canvas import st_canvas
+
+# --- Compatibility shim for streamlit-drawable-canvas on newer Streamlit ------
+# Streamlit >= ~1.40 moved image_to_url out of streamlit.elements.image and
+# changed its signature (width:int -> LayoutConfig). drawable-canvas 0.9.3 still
+# calls the old API, so restore a compatible image_to_url before importing it.
+import streamlit.elements.image as _st_image  # noqa: E402
+if not hasattr(_st_image, "image_to_url"):
+    try:
+        from streamlit.elements.lib import image_utils as _img_utils
+        from streamlit.elements.image import create_layout_config as _create_lc
+
+        def _image_to_url(image, width, clamp, channels, output_format, image_id):
+            return _img_utils.image_to_url(
+                image, _create_lc(width=width), clamp, channels, output_format, image_id
+            )
+
+        _st_image.image_to_url = _image_to_url
+    except Exception:  # noqa: BLE001 - leave unpatched; canvas will report clearly
+        pass
+
+from streamlit_drawable_canvas import st_canvas  # noqa: E402
 
 import imaging as im
 import sem_meta
