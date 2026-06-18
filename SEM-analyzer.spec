@@ -42,7 +42,13 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=[],
+    # pywin32 is pulled in transitively but never used by this app (folder
+    # picking uses PowerShell). Its DLLs aren't post-installed, which breaks
+    # PyInstaller's pythoncom hook, so exclude the whole win32 family.
+    excludes=[
+        "pythoncom", "pywintypes", "win32com", "win32api",
+        "win32con", "win32gui", "win32file", "pythonwin",
+    ],
     noarchive=False,
 )
 

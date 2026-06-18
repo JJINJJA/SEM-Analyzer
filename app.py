@@ -143,11 +143,59 @@ def _rerun():
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
+# Sidebar styling: widen it, pin the app-name header to the top (content below
+# scrolls under it), and render the 화면 mode radio as a segmented toggle. Uses
+# the CSS :has() selector (modern browsers); degrades to a plain layout otherwise.
+SIDEBAR_CSS = """
+<style>
+/* widen only while expanded; collapsed keeps Streamlit's default so the main
+   area doesn't overlap the folded sidebar space */
+section[data-testid="stSidebar"][aria-expanded="true"]{width:32rem !important;}
+section[data-testid="stSidebar"][aria-expanded="true"] > div{width:32rem !important;}
+
+/* lift content toward the top */
+section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"]{padding-top:0.6rem !important;}
+section[data-testid="stSidebar"] .block-container{padding-top:0.6rem !important;}
+
+/* pin the app-name header; everything below (프로젝트 …) scrolls under it */
+section[data-testid="stSidebar"] [data-testid="element-container"]:has(.sidebar-header){
+  position:sticky; top:0; z-index:50;
+  background:var(--secondary-background-color, #1a1d24);
+  padding:0.2rem 0 0.5rem 0; margin-bottom:0.2rem;
+  border-bottom:1px solid rgba(255,255,255,0.12);
+}
+.sidebar-header{line-height:1.25;}
+
+/* 화면 mode radio -> segmented toggle (the radio right after .seg-mode-anchor) */
+[data-testid="element-container"]:has(.seg-mode-anchor) + [data-testid="element-container"] div[role="radiogroup"]{
+  display:flex; gap:0; border:1px solid #3a4252; border-radius:8px; overflow:hidden; margin-top:0.2rem;
+}
+[data-testid="element-container"]:has(.seg-mode-anchor) + [data-testid="element-container"] div[role="radiogroup"] > label{
+  flex:1 1 0; margin:0 !important; padding:0.45rem 0.4rem;
+  justify-content:center; align-items:center;
+  background:var(--secondary-background-color, #1a1d24); border-right:1px solid #3a4252;
+}
+[data-testid="element-container"]:has(.seg-mode-anchor) + [data-testid="element-container"] div[role="radiogroup"] > label:last-child{border-right:none;}
+[data-testid="element-container"]:has(.seg-mode-anchor) + [data-testid="element-container"] div[role="radiogroup"] > label > div:first-child{display:none !important;}
+[data-testid="element-container"]:has(.seg-mode-anchor) + [data-testid="element-container"] div[role="radiogroup"] > label:has(input:checked){background:#2b6cb0;}
+[data-testid="element-container"]:has(.seg-mode-anchor) + [data-testid="element-container"] div[role="radiogroup"] > label:has(input:checked) *{color:#fff !important; font-weight:700;}
+
+</style>
+"""
+
+
 def init_state():
     ss = st.session_state
     ss.setdefault("project", "untitled")
+    ss.setdefault("save_name", "")    # custom download filename (blank -> default)
     ss.setdefault("images", {})       # name -> {img, meta, um_per_px, strip}
     ss.setdefault("textboxes", {})    # name -> [box, ...]
+
+
+def save_basename(default: str) -> str:
+    """The sidebar's custom save filename if set, else a sensible default.
+    Returned without extension; callers append .png/.csv/.zip."""
+    return st.session_state.get("save_name", "").strip() or default
 
 
 def auto_calibrate(img: Image.Image, meta: dict | None):
@@ -408,15 +456,19 @@ def sidebar():
     ss = st.session_state
     with st.sidebar:
         st.markdown(
-            "<div style='line-height:1.3; margin-bottom:0.3rem;'>"
+            "<div class='sidebar-header'>"
             "<span style='font-size:1.4rem; font-weight:700;'>🔬 SEM analyzer</span><br>"
             "<span style='font-size:0.78rem; color:#9aa0a6;'>v1.0.0 · 업데이트 2026-06-18</span>"
             "</div>",
             unsafe_allow_html=True,
         )
-        st.divider()
         st.header("📁 프로젝트")
         ss.project = st.text_input("프로젝트 이름", ss.project)
+        ss.save_name = st.text_input(
+            "저장 파일명 (선택)", ss.get("save_name", ""),
+            placeholder="비우면: 프로젝트명_이미지명",
+            help="다운로드되는 PNG/CSV 파일 이름입니다. 확장자는 자동으로 붙습니다.",
+        )
 
         st.divider()
         st.subheader("이미지 불러오기")
@@ -447,8 +499,10 @@ def sidebar():
 
         if ss.images:
             st.divider()
+            st.markdown("<div class='seg-mode-anchor'></div>", unsafe_allow_html=True)
             mode_label = st.radio(
-                "화면", ["🖼 단일 편집·측정", "🔲 Figures (2개 이상)"], key="mode_label")
+                "화면", ["🖼 단일 편집·측정", "🔲 Figures (2개 이상)"],
+                horizontal=True, key="mode_label")
             ss.mode = "montage" if "Figures" in mode_label else "single"
             sidebar_image_picker(ss, ss.mode)
             if st.button("🗑 전체 비우기", use_container_width=True):
@@ -713,16 +767,17 @@ def single_tab():
         if rows and show_len:
             st.image(final, caption="📐 측정 길이가 선 위에 표시된 결과 (다운로드 PNG와 동일)",
                      use_column_width=True)
+        out_base = save_basename(f"{ss.project}_{os.path.splitext(name)[0]}")
         st.download_button(
             "⬇️ PNG 다운로드", png_bytes(final),
-            file_name=f"{ss.project}_{os.path.splitext(name)[0]}.png",
+            file_name=f"{out_base}.png",
             mime="image/png", use_container_width=True,
         )
         if rows:
             csv = pd.DataFrame(rows).to_csv(index=False).encode("utf-8-sig")
             st.download_button(
                 "⬇️ 측정값 CSV", csv,
-                file_name=f"{ss.project}_{os.path.splitext(name)[0]}.csv",
+                file_name=f"{out_base}.csv",
                 mime="text/csv", use_container_width=True,
             )
 
@@ -862,7 +917,7 @@ def montage_tab():
     st.image(montage, caption=f"{ss.project} — {len(cells)}장", use_column_width=True)
     st.download_button(
         "⬇️ Figure PNG 다운로드", png_bytes(montage),
-        file_name=f"{ss.project}_figure.png", mime="image/png",
+        file_name=f"{save_basename(f'{ss.project}_figure')}.png", mime="image/png",
         use_container_width=True,
     )
 
@@ -873,7 +928,7 @@ def montage_tab():
             zf.writestr(f"{os.path.splitext(name)[0]}.png", png_bytes(cell))
     st.download_button(
         "⬇️ 개별 가공본 ZIP", buf.getvalue(),
-        file_name=f"{ss.project}_processed.zip", mime="application/zip",
+        file_name=f"{save_basename(f'{ss.project}_processed')}.zip", mime="application/zip",
         use_container_width=True,
     )
 
@@ -978,12 +1033,7 @@ def extract_measurements(json_data, scale, um_per_px):
 # --------------------------------------------------------------------------- #
 def main():
     init_state()
-    # Widen the sidebar ~1.5x (default is ~21rem).
-    st.markdown(
-        "<style>section[data-testid='stSidebar']{width:32rem !important;}"
-        "section[data-testid='stSidebar'] > div{width:32rem !important;}</style>",
-        unsafe_allow_html=True,
-    )
+    st.markdown(SIDEBAR_CSS, unsafe_allow_html=True)
     st.markdown(GUIDE_HTML, unsafe_allow_html=True)
     sidebar()
     if st.session_state.get("mode", "single") == "montage":
