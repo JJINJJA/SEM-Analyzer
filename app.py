@@ -71,6 +71,66 @@ DISPLAY_MAX = 1000  # max canvas width in px
 IMG_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp")
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 
+# Top-right "Made by" + 설명서 button and its guide popup. Implemented as a
+# CSS-only modal (hidden checkbox toggled by <label>s) because the frozen build
+# pins Streamlit 1.26, which predates st.dialog/st.popover. No JS — st.markdown
+# strips <script> — so the open/close is driven purely by :checked + sibling CSS.
+GUIDE_HTML = """
+<style>
+#guideToggle{display:none;}
+.guide-topbar{text-align:right; margin:-0.6rem 0 0.2rem 0;}
+.guide-topbar .madeby{color:#9aa0a6; font-size:0.8rem; margin-right:0.9rem;}
+.guide-btn{display:inline-block; background:#2b6cb0; color:#fff !important;
+  padding:0.28rem 0.8rem; border-radius:7px; font-size:0.85rem; font-weight:600;
+  cursor:pointer; user-select:none;}
+.guide-btn:hover{background:#3182ce;}
+.guide-overlay{display:none; position:fixed; inset:0; z-index:99999;
+  background:rgba(0,0,0,0.62);}
+#guideToggle:checked ~ .guide-overlay{display:block;}
+.guide-backdrop{position:absolute; inset:0; cursor:pointer;}
+.guide-modal{position:relative; z-index:1; margin:5vh auto; max-width:640px;
+  width:90%; max-height:85vh; overflow-y:auto; background:#1a1d24; color:#e8eaed;
+  border-radius:14px; padding:1.6rem 1.9rem; line-height:1.65;
+  box-shadow:0 12px 48px rgba(0,0,0,0.55);}
+.guide-close{position:absolute; top:0.7rem; right:1.1rem; font-size:1.4rem;
+  color:#9aa0a6; cursor:pointer; line-height:1; user-select:none;}
+.guide-modal h2{margin:0 0 0.4rem 0; font-size:1.35rem;}
+.guide-modal h3{color:#63b3ed; font-size:1rem; margin:1.1rem 0 0.2rem 0;}
+.guide-modal p{margin:0.35rem 0; font-size:0.92rem;}
+.guide-modal ol{padding-left:1.25rem; margin:0.3rem 0; font-size:0.92rem;}
+.guide-modal li{margin:0.4rem 0;}
+.guide-modal code{background:#2a2e37; padding:0 0.25rem; border-radius:4px;}
+.guide-modal .tip{color:#9aa0a6; font-size:0.85rem; margin-top:1.1rem;}
+</style>
+<input type="checkbox" id="guideToggle">
+<div class="guide-topbar">
+  <span class="madeby">Made by JongJin Chung</span>
+  <label class="guide-btn" for="guideToggle">📖 설명서</label>
+</div>
+<div class="guide-overlay">
+  <label class="guide-backdrop" for="guideToggle"></label>
+  <div class="guide-modal">
+    <label class="guide-close" for="guideToggle">✕</label>
+    <h2>🔬 SEM analyzer 사용 설명서</h2>
+    <p>SEM 이미지에서 입자·구조의 크기를 측정하고, 논문·보고서용 Figure(스케일바·패널 라벨 포함)를 만드는 도구입니다. 모든 처리는 사용자 PC 안에서만 이루어져 미발표 데이터도 안전합니다.</p>
+    <h3>사용 순서</h3>
+    <ol>
+      <li><b>이미지 불러오기</b> — 좌측 패널에서 ‘폴더 경로’ 또는 ‘파일 업로드’. 같은 이름의 <code>.txt</code> 메타데이터가 있으면 배율·스케일바를 자동 인식합니다.</li>
+      <li><b>스케일 보정</b> — ‘자동 보정’(메타데이터+스케일바 검출) 또는 ‘수동 보정’(스케일바 위에 선 긋기). 보정해야 µm 단위로 측정됩니다.</li>
+      <li><b>측정</b> — 상단에서 ‘직선’(길이)·‘원’(지름)을 골라 이미지 위에 그리면 값이 자동 계산되어 <b>선 중앙</b>에 표시되고, 아래 표에 누적됩니다.</li>
+      <li><b>편집</b> — ‘선택/편집’ 모드에서 개체를 클릭해 이동·크기 조절, Delete로 삭제. 되돌리기 Ctrl+Z.</li>
+      <li><b>논문 Fig 요소</b> — 스케일바 자동 그리기, 패널 라벨(a, b, c…), 텍스트 박스 추가.</li>
+      <li><b>크롭</b> — 하단 장비 정보바를 잘라낼 수 있습니다.</li>
+      <li><b>내보내기</b> — ‘PNG 다운로드’로 주석 포함 이미지, ‘측정값 CSV’로 수치 데이터를 저장합니다.</li>
+      <li><b>몽타주</b> — 여러 이미지를 한 장으로 배치해 비교용 그림을 만듭니다.</li>
+    </ol>
+    <h3>⚠️ 주의</h3>
+    <p>현재 <b>히타치(Hitachi) SEM 장비</b> 이미지로만 실제 검증되었습니다. 그 외 제조사 장비의 이미지는 아직 적용해보지 않아 <b>정상 작동을 보장할 수 없습니다</b> (특히 메타데이터 자동 인식·스케일바 자동 검출). 다른 장비 이미지는 결과를 직접 확인하고 ‘수동 보정’을 사용하세요.</p>
+    <p class="tip">💡 작업 중 검은 콘솔 창을 닫으면 프로그램이 종료됩니다. · 닫기: ✕ 또는 바깥 영역 클릭</p>
+  </div>
+</div>
+"""
+
 
 def _rerun():
     """Rerun the script (st.rerun on newer Streamlit, experimental_rerun on 1.26)."""
@@ -347,6 +407,14 @@ def png_bytes(img: Image.Image) -> bytes:
 def sidebar():
     ss = st.session_state
     with st.sidebar:
+        st.markdown(
+            "<div style='line-height:1.3; margin-bottom:0.3rem;'>"
+            "<span style='font-size:1.4rem; font-weight:700;'>🔬 SEM analyzer</span><br>"
+            "<span style='font-size:0.78rem; color:#9aa0a6;'>v1.0.0 · 업데이트 2026-06-18</span>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        st.divider()
         st.header("📁 프로젝트")
         ss.project = st.text_input("프로젝트 이름", ss.project)
 
@@ -587,6 +655,10 @@ def single_tab():
                     disp_base.copy(), disp_meas, stroke_color,
                     font_size=max(15, int(28 * scale)))
 
+        # Signature of the drawing baked into the canvas background this render;
+        # compared after the canvas runs to catch a brand-new/edited stroke.
+        baked_sig = _draw_sig(ss[draw_key])
+
         canvas = st_canvas(
             background_image=canvas_bg, drawing_mode=mode_map[mode_kr],
             initial_drawing=ss.get(snap_key),
@@ -594,9 +666,37 @@ def single_tab():
             fill_color="#00000000", width=cw, height=ch,
             key=f"main_{name}_{ss[gen_key]}", update_streamlit=True,
         )
-        if canvas.json_data is not None and canvas.json_data.get("objects"):
-            ss[draw_key] = canvas.json_data
-        st.caption("선·원을 그으면 길이가 **자동 계산**됩니다 · 선택/편집에서 크기조절·삭제 · 취소 **Ctrl+Z**")
+        # Mirror the canvas state into session — but NOT on the render right after a
+        # remount (gen just changed), when the canvas is still loading the snapshot
+        # and may report a transient empty. On every later render mirror faithfully,
+        # INCLUDING an empty object list (-> None), so deleting the last shape clears
+        # it AND its baked label instead of leaving a stale drawing behind.
+        pgen_key = f"pgen_{name}"
+        fresh_mount = ss.get(pgen_key) != ss[gen_key]
+        ss[pgen_key] = ss[gen_key]
+        if canvas.json_data is not None and not fresh_mount:
+            ss[draw_key] = canvas.json_data if canvas.json_data.get("objects") else None
+
+        # The label is baked from the PREVIOUS render's state, so a fresh stroke
+        # would otherwise only show its length after the next interaction. If the
+        # drawing changed, rerun once to re-bake immediately (kills the 1-frame lag).
+        if show_len and rec["um_per_px"] and _draw_sig(ss[draw_key]) != baked_sig:
+            _rerun()
+
+        has_objs = bool(ss[draw_key] and ss[draw_key].get("objects"))
+        bc1, bc2 = st.columns(2)
+        if bc1.button("↩️ 마지막 개체 삭제", use_container_width=True, disabled=not has_objs):
+            objs = ss[draw_key]["objects"][:-1]
+            ss[draw_key] = {**ss[draw_key], "objects": objs} if objs else None
+            ss[snap_key] = dict(ss[draw_key]) if ss[draw_key] else None
+            ss[gen_key] += 1
+            _rerun()
+        if bc2.button("🗑 전체 삭제", use_container_width=True, disabled=not has_objs):
+            ss[draw_key] = ss[snap_key] = None
+            ss[gen_key] += 1
+            _rerun()
+        st.caption("그리면 길이가 **자동 계산**됩니다 · 선택/편집에서 개체 클릭→이동·크기조절 · "
+                   "삭제: 위 버튼 또는 **Delete 키** · 취소 **Ctrl+Z**")
 
         measurements, rows = extract_measurements(ss[draw_key], scale, rec["um_per_px"])
         if rows:
@@ -821,6 +921,18 @@ def bbox_len(obj):
     return math.hypot(w, h)
 
 
+def _draw_sig(json_data):
+    """Geometry signature of drawn objects — changes when a shape is added,
+    moved, resized, or deleted. Used to detect live edits so the baked-in
+    measurement label can be refreshed without a one-frame lag."""
+    objs = json_data.get("objects", []) if json_data else []
+    return [(o.get("type"),
+             round(o.get("left", 0), 1), round(o.get("top", 0), 1),
+             round(o.get("width", 0) * o.get("scaleX", 1), 1),
+             round(o.get("height", 0) * o.get("scaleY", 1), 1),
+             round(o.get("radius", 0) * o.get("scaleX", 1), 1)) for o in objs]
+
+
 def extract_measurements(json_data, scale, um_per_px):
     """Parse fabric json -> (label dicts with position+angle, table rows)."""
     measurements, rows = [], []
@@ -872,7 +984,7 @@ def main():
         "section[data-testid='stSidebar'] > div{width:32rem !important;}</style>",
         unsafe_allow_html=True,
     )
-    st.title("🔬 SEM analyzer")
+    st.markdown(GUIDE_HTML, unsafe_allow_html=True)
     sidebar()
     if st.session_state.get("mode", "single") == "montage":
         montage_tab()
