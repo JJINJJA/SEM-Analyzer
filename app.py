@@ -16,23 +16,35 @@ import streamlit as st
 from PIL import Image
 
 # --- Compatibility shim for streamlit-drawable-canvas on newer Streamlit ------
-# Streamlit >= ~1.40 moved image_to_url out of streamlit.elements.image and
-# changed its signature (width:int -> LayoutConfig). drawable-canvas 0.9.3 still
-# calls the old API, so restore a compatible image_to_url before importing it.
+# Streamlit >= ~1.40 removed streamlit.elements.image.image_to_url, which
+# drawable-canvas 0.9.3 calls to embed the canvas background. We restore it with
+# a self-contained version that returns a base64 data URI. This avoids relying
+# on Streamlit's MediaFileManager (whose newer behavior fails to serve the
+# background in frozen/exe builds), so the image shows everywhere.
 import streamlit.elements.image as _st_image  # noqa: E402
 if not hasattr(_st_image, "image_to_url"):
-    try:
-        from streamlit.elements.lib import image_utils as _img_utils
-        from streamlit.elements.image import create_layout_config as _create_lc
+    import base64 as _b64
+    import io as _io
 
-        def _image_to_url(image, width, clamp, channels, output_format, image_id):
-            return _img_utils.image_to_url(
-                image, _create_lc(width=width), clamp, channels, output_format, image_id
-            )
+    import numpy as _np
+    from PIL import Image as _PILImage
 
-        _st_image.image_to_url = _image_to_url
-    except Exception:  # noqa: BLE001 - leave unpatched; canvas will report clearly
-        pass
+    def _image_to_url(image, width, clamp, channels, output_format, image_id):
+        if isinstance(image, _PILImage.Image):
+            img = image
+        else:
+            img = _PILImage.fromarray(_np.asarray(image).astype("uint8"))
+        fmt = (output_format or "PNG").upper()
+        if fmt == "AUTO":
+            fmt = "PNG"
+        if img.mode not in ("RGB", "RGBA", "L"):
+            img = img.convert("RGB")
+        buf = _io.BytesIO()
+        img.save(buf, format=fmt)
+        encoded = _b64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/{fmt.lower()};base64,{encoded}"
+
+    _st_image.image_to_url = _image_to_url
 
 from streamlit_drawable_canvas import st_canvas  # noqa: E402
 
