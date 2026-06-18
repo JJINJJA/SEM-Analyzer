@@ -38,9 +38,22 @@ def test_canvas_renders_without_exception():
     assert not at.exception, f"app raised: {[str(getattr(e, 'value', e)) for e in at.exception]}"
 
 
-def test_tabs_present():
-    at = _run_with_loaded_image()
-    assert [t.label for t in at.tabs] == ["🖼 단일 편집 · 측정", "🔲 몽타주 (2/4장)"]
+def test_montage_mode_renders():
+    at = AppTest.from_file("app.py", default_timeout=60)
+    at.session_state["project"] = "test"
+    at.session_state["images"] = {
+        "1.jpg": {
+            "img": Image.new("RGB", (400, 300), (128, 128, 128)).convert("RGBA"),
+            "meta": {"micron_marker_um": 5.0},
+            "um_per_px": 0.01,
+            "strip": 0,
+        }
+    }
+    at.session_state["textboxes"] = {"1.jpg": []}
+    at.session_state["mode"] = "montage"
+    at.session_state["montage_order"] = ["1.jpg"]
+    at.run()
+    assert not at.exception, f"montage raised: {[str(getattr(e, 'value', e)) for e in at.exception]}"
 
 
 if __name__ == "__main__":

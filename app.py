@@ -105,23 +105,44 @@ def add_image(name: str, img: Image.Image, meta: dict | None):
     st.session_state.textboxes.setdefault(name, [])
 
 
-def sidebar_image_picker(ss):
-    """Clickable thumbnail picker (rendered in the sidebar); sets ss.sel_name."""
+def sidebar_image_picker(ss, mode):
+    """Clickable thumbnail picker in the sidebar.
+
+    single  : click selects the active image (ss.sel_name).
+    montage : click toggles the image into ss.montage_order (kept in click order).
+    """
     names = list(ss.images.keys())
     ss.setdefault("sel_name", names[0])
     if ss.sel_name not in names:
         ss.sel_name = names[0]
-    st.caption(f"이미지 {len(names)}개 — 클릭해 선택")
+    ss.setdefault("montage_order", [])
+    ss.montage_order = [n for n in ss.montage_order if n in names]
+
+    if mode == "montage":
+        st.caption(f"클릭 = 몽타주에 추가/제거 (순서대로) · 선택 {len(ss.montage_order)}장")
+    else:
+        st.caption(f"이미지 {len(names)}개 — 클릭해 선택")
+
     per_row = 2
     for i in range(0, len(names), per_row):
         cols = st.columns(per_row)
         for col, nm in zip(cols, names[i:i + per_row]):
             rec = ss.images[nm]
             col.image(rec.get("thumb", rec["img"]), use_column_width=True)
-            mark = "🔵" if nm == ss.sel_name else ("✅" if rec["um_per_px"] else "⚠️")
-            if col.button(f"{mark} {nm}", key=f"pick_{nm}", use_container_width=True):
-                ss.sel_name = nm
-                _rerun()
+            cal = "✅" if rec["um_per_px"] else "⚠️"
+            if mode == "montage":
+                mark = f"[{ss.montage_order.index(nm) + 1}]" if nm in ss.montage_order else cal
+                if col.button(f"{mark} {nm}", key=f"pick_{nm}", use_container_width=True):
+                    if nm in ss.montage_order:
+                        ss.montage_order.remove(nm)
+                    else:
+                        ss.montage_order.append(nm)
+                    _rerun()
+            else:
+                mark = "🔵" if nm == ss.sel_name else cal
+                if col.button(f"{mark} {nm}", key=f"pick_{nm}", use_container_width=True):
+                    ss.sel_name = nm
+                    _rerun()
 
 
 # --------------------------------------------------------------------------- #
@@ -348,10 +369,15 @@ def sidebar():
 
         if ss.images:
             st.divider()
-            sidebar_image_picker(ss)
+            mode_label = st.radio(
+                "화면", ["🖼 단일 편집·측정", "🔲 몽타주 (Fig)"], key="mode_label")
+            ss.mode = "montage" if "몽타주" in mode_label else "single"
+            sidebar_image_picker(ss, ss.mode)
             if st.button("🗑 전체 비우기", use_container_width=True):
-                ss.images, ss.textboxes = {}, {}
-                ss.pop("sel_name", None)
+                for k in ("images", "textboxes"):
+                    ss[k] = {}
+                for k in ("sel_name", "montage_order"):
+                    ss.pop(k, None)
                 _rerun()
 
 
@@ -424,7 +450,7 @@ def single_tab():
     mode_map = {"직선": "line", "원": "circle", "자유": "freedraw", "선택/편집": "transform"}
     tb = st.columns([2.6, 0.9, 1.0, 1.1, 1.9])
     mode_kr = tb[0].radio("✏️ 그리기 모드", list(mode_map), horizontal=True)
-    stroke_color = tb[1].color_picker("선 색", "#00FF00")
+    stroke_color = tb[1].color_picker("선 색", "#FFFFFF")
     stroke_width = tb[2].slider("굵기", 1, 12, 3)
     show_len = tb[3].checkbox("길이/지름 표시", value=True)
     tb[4].caption("↩️ **Ctrl+Z** 취소 · ↪️ **Ctrl+Shift+Z** 다시")
@@ -532,6 +558,9 @@ def single_tab():
         final = im.composite_canvas(bg, canvas.image_data, scale)
         if show_len:
             final = im.draw_measurement_labels(final, measurements, stroke_color)
+        if rows and show_len:
+            st.image(final, caption="📐 측정 길이가 표시된 결과 (다운로드 PNG와 동일)",
+                     use_column_width=True)
         st.download_button(
             "⬇️ PNG 다운로드", png_bytes(final),
             file_name=f"{ss.project}_{os.path.splitext(name)[0]}.png",
@@ -621,10 +650,11 @@ def montage_tab():
         st.info("좌측에서 이미지를 불러오세요.")
         return
 
-    picked = st.multiselect("이미지 선택 (순서대로 배치)", list(ss.images.keys()))
+    picked = list(ss.get("montage_order", []))
     if not picked:
-        st.info("배치할 이미지를 2장 이상 선택하세요.")
+        st.info("좌측 사이드바에서 썸네일을 **클릭**해 몽타주에 넣을 이미지를 순서대로 추가하세요.")
         return
+    st.caption("배치 순서:  " + "   ".join(f"{i + 1}. {n}" for i, n in enumerate(picked)))
 
     c1, c2, c3, c4 = st.columns(4)
     per_row = c1.radio("한 행에", [2, 4], horizontal=True)
@@ -636,9 +666,17 @@ def montage_tab():
     gap = c5.slider("간격 (px)", 0, 60, 12)
     bg_color = c6.color_picker("배경색", "#FFFFFF")
     cell_w = c7.slider("셀 너비 (px)", 300, 1200, 640)
-    sb_len = c8.number_input("스케일바 µm", value=5.0, min_value=0.0001, step=0.5)
+    label_corner = c8.selectbox("패널 라벨 위치", im.CORNERS, index=0)
 
-    label_corner = st.selectbox("패널 라벨 위치", im.CORNERS, index=0)
+    # ---- scale-bar controls (now fully editable) ----
+    s1, s2, s3, s4 = st.columns(4)
+    use_orig = s1.checkbox("원본 스케일바 크기", value=True,
+                           help="각 사진에 적혀있던 스케일바 값(메타데이터)을 그대로 사용")
+    sb_len = s2.number_input("공통 길이 µm", value=5.0, min_value=0.0001, step=0.5,
+                             disabled=use_orig)
+    sb_corner = s3.selectbox("스케일바 위치", im.CORNERS, index=3)
+    sb_color = s4.color_picker("스케일바 색", "#FFFFFF")
+    sb_thick = st.slider("스케일바 굵기 (px)", 2, 40, 8)
 
     cells = []
     warn = []
@@ -649,9 +687,11 @@ def montage_tab():
             img = im.crop_bottom(img, rec["strip"])
         if add_sb:
             if rec["um_per_px"]:
-                img = im.draw_scalebar(img, rec["um_per_px"], sb_len,
-                                       corner="bottom-right", thickness=8,
-                                       font_size=max(20, cell_w // 24))
+                length = (rec["meta"].get("micron_marker_um") or sb_len) if use_orig else sb_len
+                img = im.draw_scalebar(img, rec["um_per_px"], length,
+                                       corner=sb_corner, color=sb_color,
+                                       thickness=sb_thick,
+                                       font_size=max(20, cell_w // 22))
             else:
                 warn.append(name)
         if auto_label:
@@ -768,11 +808,10 @@ def main():
     init_state()
     st.title("🔬 SEM analyzer")
     sidebar()
-    tab1, tab2 = st.tabs(["🖼 단일 편집 · 측정", "🔲 몽타주 (2/4장)"])
-    with tab1:
-        single_tab()
-    with tab2:
+    if st.session_state.get("mode", "single") == "montage":
         montage_tab()
+    else:
+        single_tab()
 
 
 if __name__ == "__main__":
