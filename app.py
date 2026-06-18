@@ -312,13 +312,16 @@ def single_tab():
         st.caption(" · ".join(info))
 
     # ---- top drawing toolbar (above the canvas) ----
-    mode_map = {"직선": "line", "원": "circle", "자유": "freedraw"}
-    tb = st.columns([1.7, 1, 1.2, 1.1, 2.2])
+    mode_map = {"직선": "line", "원": "circle", "자유": "freedraw", "선택/편집": "transform"}
+    tb = st.columns([2.6, 0.9, 1.0, 1.1, 1.9])
     mode_kr = tb[0].radio("✏️ 그리기 모드", list(mode_map), horizontal=True)
     stroke_color = tb[1].color_picker("선 색", "#00FF00")
     stroke_width = tb[2].slider("굵기", 1, 12, 3)
     show_len = tb[3].checkbox("길이/지름 표시", value=True)
-    tb[4].caption("↩️ **Ctrl+Z** 실행취소\n\n↪️ **Ctrl+Shift+Z** 다시실행")
+    tb[4].caption("↩️ **Ctrl+Z** 취소 · ↪️ **Ctrl+Shift+Z** 다시")
+    if mode_kr == "선택/편집":
+        st.caption("🖱️ 개체를 클릭해 **크기 조절·이동**하세요. 삭제: 개체 선택 후 "
+                   "**Delete 키**, 전체 지우기는 캔버스 아래 🗑 버튼.")
 
     left, right = st.columns([3, 2])
 
