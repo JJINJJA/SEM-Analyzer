@@ -33,7 +33,14 @@ if not hasattr(_st_image, "image_to_url"):
     import numpy as _np
     from PIL import Image as _PILImage
 
+    # drawable-canvas re-requests the background URL on EVERY rerun; encoding a
+    # full SEM image to base64 each time made live drawing janky. image_id already
+    # embeds an md5 of the image, so cache the last result keyed by it.
+    _url_cache = {}
+
     def _image_to_url(image, width, clamp, channels, output_format, image_id):
+        if image_id in _url_cache:
+            return _url_cache[image_id]
         if isinstance(image, _PILImage.Image):
             img = image
         else:
@@ -46,7 +53,10 @@ if not hasattr(_st_image, "image_to_url"):
         buf = _io.BytesIO()
         img.save(buf, format=fmt)
         encoded = _b64.b64encode(buf.getvalue()).decode("ascii")
-        return f"data:image/{fmt.lower()};base64,{encoded}"
+        url = f"data:image/{fmt.lower()};base64,{encoded}"
+        _url_cache.clear()  # bound memory: keep only the latest background
+        _url_cache[image_id] = url
+        return url
 
     _st_image.image_to_url = _image_to_url
 
@@ -528,28 +538,33 @@ def single_tab():
 
     # ---- left column: canvas + measurements ----
     with left:
-        bg = compose_background(rec, opts)
+        # Cache the composed background so it isn't rebuilt on every live rerun.
+        bg_sig = f"{name}|{rec['um_per_px']}|{opts!r}"
+        if ss.get("_bg_sig") == bg_sig and "_bg_cached" in ss:
+            bg = ss["_bg_cached"]
+        else:
+            bg = compose_background(rec, opts)
+            ss["_bg_sig"], ss["_bg_cached"] = bg_sig, bg
         cw, ch, scale = display_size(bg)
+
         draw_key = f"drawing_{name}"
-        img_key = f"imgdata_{name}"
+        lastmode_key = f"lastmode_{name}"
         ss.setdefault(draw_key, None)
+        # drawable-canvas clears its objects when drawing_mode changes, so restore
+        # them via initial_drawing ONLY on the render where the mode just switched
+        # (passing it on every render would reset shapes mid-draw with live updates).
+        mode_changed = ss.get(lastmode_key) != mode_kr
+        ss[lastmode_key] = mode_kr
         canvas = st_canvas(
             background_image=bg, drawing_mode=mode_map[mode_kr],
-            initial_drawing=ss[draw_key],
+            initial_drawing=dict(ss[draw_key]) if (mode_changed and ss[draw_key]) else None,
             stroke_width=stroke_width, stroke_color=stroke_color,
             fill_color="#00000000", width=cw, height=ch,
-            key=f"main_{name}_{crop}_{strip}", update_streamlit=False,
+            key=f"main_{name}_{crop}_{strip}", update_streamlit=True,
         )
-        # update_streamlit=False keeps drawing smooth but does not auto-rerun, so
-        # persist the latest canvas state and refresh measurements on demand.
-        if canvas.json_data is not None:
+        if canvas.json_data is not None and canvas.json_data.get("objects"):
             ss[draw_key] = canvas.json_data
-        if canvas.image_data is not None:
-            ss[img_key] = canvas.image_data
-
-        b1, b2 = st.columns([1, 2.2])
-        b1.button("📐 측정 / 미리보기 갱신")  # the click triggers a rerun
-        b2.caption("선·원을 그린 뒤 이 버튼을 누르면 길이가 계산됩니다 · 취소 **Ctrl+Z**")
+        st.caption("선·원을 그으면 길이가 **자동 계산**됩니다 · 선택/편집에서 크기조절·삭제 · 취소 **Ctrl+Z**")
 
         measurements, rows = extract_measurements(ss[draw_key], scale, rec["um_per_px"])
         if rows:
@@ -560,7 +575,7 @@ def single_tab():
 
         # ---- export & preview ----
         st.markdown("##### 5. 출력")
-        final = im.composite_canvas(bg, ss.get(img_key), scale)
+        final = im.composite_canvas(bg, canvas.image_data, scale)
         if show_len:
             final = im.draw_measurement_labels(final, measurements, stroke_color)
         if rows and show_len:
