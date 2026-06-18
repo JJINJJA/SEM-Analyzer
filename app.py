@@ -804,8 +804,11 @@ def extract_measurements(json_data, scale, um_per_px):
             full_len = math.hypot(wbb, hbb) / scale
             val = full_len * um_per_px
             label = im.fmt_length(val)
-            mx = (obj.get("left", 0) + wbb / 2) / scale
-            my = (obj.get("top", 0) + hbb / 2) / scale
+            # left/top is the bbox center when originX/Y == "center" (fabric line
+            # default in drawable-canvas), else the bbox top-left.
+            cx = obj.get("left", 0) + (0 if obj.get("originX") == "center" else wbb / 2)
+            cy = obj.get("top", 0) + (0 if obj.get("originY") == "center" else hbb / 2)
+            mx, my = cx / scale, cy / scale
             dx = obj.get("x2", 0) - obj.get("x1", 0)
             dy = obj.get("y2", 0) - obj.get("y1", 0)
             angle = math.degrees(math.atan2(dy, dx))
