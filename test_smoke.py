@@ -9,10 +9,15 @@ any rebuild:  python -m pytest test_smoke.py  (or:  python test_smoke.py)
 """
 
 from PIL import Image
-from streamlit.testing.v1 import AppTest
+
+try:
+    from streamlit.testing.v1 import AppTest
+except ImportError:  # AppTest was added in Streamlit 1.28; pinned build uses 1.26
+    AppTest = None
 
 
 def _run_with_loaded_image():
+    assert AppTest is not None, "AppTest unavailable on this Streamlit version"
     at = AppTest.from_file("app.py", default_timeout=60)
     at.session_state["project"] = "test"
     at.session_state["images"] = {
@@ -39,6 +44,9 @@ def test_tabs_present():
 
 
 if __name__ == "__main__":
+    if AppTest is None:
+        print("SKIP — AppTest unavailable on this Streamlit version")
+        raise SystemExit(0)
     at = _run_with_loaded_image()
     if at.exception:
         print("FAIL:", [str(getattr(e, "value", e)) for e in at.exception])

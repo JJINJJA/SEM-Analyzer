@@ -10,19 +10,19 @@ REM --- Find a suitable Python (3.10+) ---------------------------------------
 REM Some machines have an old "python"/"py" on PATH, so search install dirs too.
 set "PYEXE="
 
-for %%V in (313 312 311 310) do (
+for %%V in (312 311 310 313) do (
   if not defined PYEXE if exist "%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe" (
     set "PYEXE=%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe"
   )
 )
-for %%V in (313 312 311 310) do (
+for %%V in (312 311 310 313) do (
   if not defined PYEXE if exist "%ProgramFiles%\Python%%V\python.exe" (
     set "PYEXE=%ProgramFiles%\Python%%V\python.exe"
   )
 )
 set "PYLAUNCHER="
 if not defined PYEXE (
-  for %%V in (3.13 3.12 3.11 3.10) do (
+  for %%V in (3.12 3.11 3.10 3.13) do (
     if not defined PYEXE ( py -%%V -c "import sys" >nul 2>&1 && ( set "PYEXE=py -%%V" & set "PYLAUNCHER=1" ) )
   )
 )
