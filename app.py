@@ -1,0 +1,517 @@
+"""SEM analyzer — interactive SEM image measurement & figure tool.
+
+Run:  streamlit run app.py
+"""
+
+from __future__ import annotations
+
+import glob
+import io
+import math
+import os
+import zipfile
+
+import pandas as pd
+import streamlit as st
+from PIL import Image
+from streamlit_drawable_canvas import st_canvas
+
+import imaging as im
+import sem_meta
+
+st.set_page_config(page_title="SEM analyzer", layout="wide")
+
+DISPLAY_MAX = 1000  # max canvas width in px
+IMG_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp")
+LETTERS = "abcdefghijklmnopqrstuvwxyz"
+
+
+# --------------------------------------------------------------------------- #
+# State
+# --------------------------------------------------------------------------- #
+def init_state():
+    ss = st.session_state
+    ss.setdefault("project", "untitled")
+    ss.setdefault("images", {})       # name -> {img, meta, um_per_px, strip}
+    ss.setdefault("textboxes", {})    # name -> [box, ...]
+
+
+def auto_calibrate(img: Image.Image, meta: dict | None):
+    """Best-effort µm/px from sidecar MicronMarker + detected scale-bar px."""
+    strip = im.detect_info_strip(img)
+    um_per_px = None
+    if meta and meta.get("micron_marker_um") and strip > 0:
+        bar_px = im.detect_scalebar_px(img, img.size[1] - strip)
+        if bar_px:
+            um_per_px = meta["micron_marker_um"] / bar_px
+    return um_per_px, strip
+
+
+def add_image(name: str, img: Image.Image, meta: dict | None):
+    um_per_px, strip = auto_calibrate(img, meta)
+    st.session_state.images[name] = {
+        "img": img.convert("RGBA"),
+        "meta": meta or {},
+        "um_per_px": um_per_px,
+        "strip": strip,
+    }
+    st.session_state.textboxes.setdefault(name, [])
+
+
+# --------------------------------------------------------------------------- #
+# Loading
+# --------------------------------------------------------------------------- #
+def load_from_folder(folder: str):
+    if not os.path.isdir(folder):
+        st.error(f"폴더를 찾을 수 없습니다: {folder}")
+        return
+    paths = sorted(
+        p for p in glob.glob(os.path.join(folder, "*"))
+        if p.lower().endswith(IMG_EXT)
+    )
+    if not paths:
+        st.warning("이미지 파일이 없습니다 (jpg/png/tif).")
+        return
+    for p in paths:
+        try:
+            img = Image.open(p)
+            img.load()
+        except Exception as exc:  # noqa: BLE001
+            st.warning(f"열기 실패: {os.path.basename(p)} ({exc})")
+            continue
+        meta = sem_meta.load_sidecar(p)
+        add_image(os.path.basename(p), img, meta)
+    st.success(f"{len(paths)}개 이미지 로드 완료.")
+
+
+def load_from_uploads(files):
+    sidecars = {}
+    images = {}
+    for f in files:
+        base, ext = os.path.splitext(f.name)
+        if ext.lower() == ".txt":
+            sidecars[base] = sem_meta.load_sidecar_bytes(f.getvalue())
+        elif ext.lower() in IMG_EXT:
+            images[f.name] = (base, f)
+    for name, (base, f) in images.items():
+        try:
+            img = Image.open(io.BytesIO(f.getvalue()))
+            img.load()
+        except Exception as exc:  # noqa: BLE001
+            st.warning(f"열기 실패: {name} ({exc})")
+            continue
+        add_image(name, img, sidecars.get(base))
+    st.success(f"{len(images)}개 이미지 로드 완료.")
+
+
+# --------------------------------------------------------------------------- #
+# Shared: build the composed background (crop + overlays), no measurements
+# --------------------------------------------------------------------------- #
+def compose_background(rec, opts):
+    """Apply crop + scale bar + panel label + text boxes. Returns full-res RGBA."""
+    img = rec["img"]
+    if opts.get("crop"):
+        img = im.crop_bottom(img, opts.get("strip", rec["strip"]))
+    if opts.get("scalebar") and rec["um_per_px"]:
+        img = im.draw_scalebar(
+            img, rec["um_per_px"], opts["sb_len"], corner=opts["sb_corner"],
+            color=opts["sb_color"], thickness=opts["sb_thick"],
+            show_label=opts["sb_label"], font_size=opts["sb_font"],
+        )
+    if opts.get("boxes"):
+        img = im.draw_text_boxes(img, opts["boxes"])
+    if opts.get("panel_text"):
+        img = im.draw_panel_label(
+            img, opts["panel_text"], corner=opts["panel_corner"],
+            font_size=opts["panel_font"], color=opts["panel_color"],
+            bg=opts["panel_bg"],
+        )
+    return img
+
+
+def png_bytes(img: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+# --------------------------------------------------------------------------- #
+# Sidebar
+# --------------------------------------------------------------------------- #
+def sidebar():
+    ss = st.session_state
+    with st.sidebar:
+        st.header("📁 프로젝트")
+        ss.project = st.text_input("프로젝트 이름", ss.project)
+
+        st.divider()
+        st.subheader("이미지 불러오기")
+        mode = st.radio("방식", ["폴더 경로", "파일 업로드"], horizontal=True)
+        if mode == "폴더 경로":
+            folder = st.text_input("폴더 경로 (.txt 사이드카 자동 인식)", "")
+            if st.button("📂 불러오기", use_container_width=True) and folder:
+                load_from_folder(folder)
+        else:
+            files = st.file_uploader(
+                "이미지 + (선택) .txt", accept_multiple_files=True,
+                type=[e.strip(".") for e in IMG_EXT] + ["txt"],
+            )
+            if st.button("📂 불러오기", use_container_width=True) and files:
+                load_from_uploads(files)
+
+        if ss.images:
+            st.divider()
+            st.caption(f"로드됨: {len(ss.images)}개")
+            for name, rec in ss.images.items():
+                cal = "✅" if rec["um_per_px"] else "⚠️"
+                st.write(f"{cal} {name}")
+            if st.button("🗑 전체 비우기", use_container_width=True):
+                ss.images, ss.textboxes = {}, {}
+                st.rerun()
+
+
+# --------------------------------------------------------------------------- #
+# Single edit / measure tab
+# --------------------------------------------------------------------------- #
+def single_tab():
+    ss = st.session_state
+    if not ss.images:
+        st.info("좌측에서 이미지를 불러오세요.")
+        return
+
+    name = st.selectbox("이미지 선택", list(ss.images.keys()))
+    rec = ss.images[name]
+    meta = rec["meta"]
+
+    info = []
+    if meta.get("instrument"):
+        info.append(f"장비 {meta['instrument']}")
+    if meta.get("magnification"):
+        info.append(f"배율 ×{meta['magnification']:.0f}")
+    if meta.get("micron_marker_um"):
+        info.append(f"스케일바 {im.fmt_length(meta['micron_marker_um'])}")
+    if info:
+        st.caption(" · ".join(info))
+
+    left, right = st.columns([3, 2])
+
+    # ---- right column: controls ----
+    with right:
+        st.markdown("##### 1. 스케일 보정")
+        if rec["um_per_px"]:
+            st.success(f"보정됨: {rec['um_per_px'] * 1000:.3f} nm/px "
+                       f"({1 / rec['um_per_px']:.2f} px/µm)")
+        else:
+            st.warning("보정 필요 — 수동 보정을 사용하세요.")
+        if st.button("🔄 자동 보정 (메타데이터+스케일바)"):
+            up, strip = auto_calibrate(rec["img"], meta)
+            if up:
+                rec["um_per_px"], rec["strip"] = up, strip
+                st.rerun()
+            else:
+                st.error("자동 보정 실패 — 수동 보정을 사용하세요.")
+
+        with st.expander("✍️ 수동 보정 (스케일바에 선 긋기)"):
+            known = st.number_input(
+                "스케일바 실제 길이 (µm)",
+                value=float(meta.get("micron_marker_um") or 5.0),
+                min_value=0.0001, step=0.1, format="%.4f",
+            )
+            cal_w, cal_h, cal_scale = display_size(rec["img"])
+            st.caption("아래 이미지의 스케일바 위에 선을 그으세요.")
+            cal_canvas = st_canvas(
+                background_image=rec["img"], drawing_mode="line",
+                stroke_width=3, stroke_color="#FF0000",
+                width=cal_w, height=cal_h, key=f"cal_{name}",
+                update_streamlit=True,
+            )
+            if st.button("📏 이 선으로 보정"):
+                obj = last_object(cal_canvas, "line")
+                if obj:
+                    px = bbox_len(obj) / cal_scale
+                    rec["um_per_px"] = known / px
+                    st.success(f"보정 완료: {known} µm = {px:.1f} px")
+                    st.rerun()
+                else:
+                    st.error("선을 먼저 그어주세요.")
+
+        st.markdown("##### 2. 크롭")
+        crop = st.checkbox("하단 정보바 잘라내기", value=rec["strip"] > 0)
+        strip = st.number_input("자를 높이 (px)", value=int(rec["strip"]),
+                                min_value=0, step=1) if crop else 0
+
+        st.markdown("##### 3. 그리기")
+        mode_kr = st.radio("모드", ["직선", "원", "자유"], horizontal=True)
+        mode_map = {"직선": "line", "원": "circle", "자유": "freedraw"}
+        stroke_color = st.color_picker("선 색", "#00FF00")
+        stroke_width = st.slider("선 굵기", 1, 12, 3)
+        show_len = st.checkbox("길이/지름 표시", value=True)
+
+        st.markdown("##### 4. 논문 Fig 요소")
+        sb_on = st.checkbox("새 스케일바 추가", value=False)
+        sb_opts = scalebar_controls(meta) if sb_on else {}
+        panel_opts = panel_controls(name)
+        box_opts = textbox_controls(name)
+
+    opts = {
+        "crop": crop, "strip": strip,
+        "scalebar": sb_on, **sb_opts, **panel_opts,
+        "boxes": ss.textboxes[name], **box_opts,
+    }
+
+    # ---- left column: canvas + measurements ----
+    with left:
+        bg = compose_background(rec, opts)
+        cw, ch, scale = display_size(bg)
+        canvas = st_canvas(
+            background_image=bg, drawing_mode=mode_map[mode_kr],
+            stroke_width=stroke_width, stroke_color=stroke_color,
+            fill_color="#00000000", width=cw, height=ch,
+            key=f"main_{name}_{crop}_{strip}", update_streamlit=True,
+        )
+
+        measurements, rows = extract_measurements(
+            canvas, scale, rec["um_per_px"], stroke_color, show_len)
+        if rows:
+            st.markdown("##### 측정 결과")
+            df = pd.DataFrame(rows)
+            st.dataframe(df, use_container_width=True, hide_index=True)
+        elif rec["um_per_px"] is None and mode_kr in ("직선", "원"):
+            st.info("측정값을 보려면 먼저 스케일 보정을 하세요.")
+
+        # ---- export ----
+        st.markdown("##### 5. 출력")
+        final = im.composite_canvas(bg, canvas.image_data, scale)
+        if show_len:
+            final = im.draw_measurement_labels(final, measurements, stroke_color)
+        st.download_button(
+            "⬇️ PNG 다운로드", png_bytes(final),
+            file_name=f"{ss.project}_{os.path.splitext(name)[0]}.png",
+            mime="image/png", use_container_width=True,
+        )
+        if rows:
+            csv = pd.DataFrame(rows).to_csv(index=False).encode("utf-8-sig")
+            st.download_button(
+                "⬇️ 측정값 CSV", csv,
+                file_name=f"{ss.project}_{os.path.splitext(name)[0]}.csv",
+                mime="text/csv", use_container_width=True,
+            )
+
+
+def scalebar_controls(meta):
+    c1, c2 = st.columns(2)
+    length = c1.number_input("스케일바 길이 (µm)",
+                             value=float(meta.get("micron_marker_um") or 5.0),
+                             min_value=0.0001, step=0.5, format="%.3f")
+    corner = c2.selectbox("위치", im.CORNERS, index=3, key="sb_corner")
+    color = c1.color_picker("색", "#FFFFFF", key="sb_color")
+    thick = c2.slider("굵기 (px)", 2, 30, 8, key="sb_thick")
+    font = c1.slider("글자 크기", 12, 80, 36, key="sb_font")
+    label = c2.checkbox("길이 글자 표시", value=True, key="sb_label")
+    return {"sb_len": length, "sb_corner": corner, "sb_color": color,
+            "sb_thick": thick, "sb_font": font, "sb_label": label}
+
+
+def panel_controls(name):
+    with st.expander("🔤 패널 라벨 (a, b, c …)"):
+        text = st.text_input("라벨 텍스트", "", key=f"panel_text_{name}",
+                             placeholder="예: a)")
+        c1, c2 = st.columns(2)
+        corner = c1.selectbox("위치", im.CORNERS, index=0, key=f"panel_corner_{name}")
+        font = c2.slider("크기", 16, 120, 48, key=f"panel_font_{name}")
+        color = c1.color_picker("색", "#FFFFFF", key=f"panel_color_{name}")
+        bg = c2.checkbox("배경 박스", value=True, key=f"panel_bg_{name}")
+    return {"panel_text": text, "panel_corner": corner, "panel_font": font,
+            "panel_color": color, "panel_bg": bg}
+
+
+def textbox_controls(name):
+    ss = st.session_state
+    with st.expander(f"💬 텍스트 박스 ({len(ss.textboxes[name])}개)"):
+        with st.form(f"addtext_{name}", clear_on_submit=True):
+            txt = st.text_input("내용")
+            c1, c2 = st.columns(2)
+            xf = c1.slider("가로 위치 %", 0, 100, 10) / 100
+            yf = c2.slider("세로 위치 %", 0, 100, 10) / 100
+            size = c1.slider("글자 크기", 10, 100, 32)
+            color = c2.color_picker("색", "#FFFF00")
+            bgbox = c1.checkbox("배경 박스", value=False)
+            if st.form_submit_button("➕ 추가") and txt:
+                ss.textboxes[name].append(
+                    {"text": txt, "x_frac": xf, "y_frac": yf,
+                     "size": size, "color": color, "bg": bgbox})
+                st.rerun()
+        for i, b in enumerate(list(ss.textboxes[name])):
+            cols = st.columns([5, 1])
+            cols[0].write(f"“{b['text']}”")
+            if cols[1].button("✖", key=f"deltext_{name}_{i}"):
+                ss.textboxes[name].pop(i)
+                st.rerun()
+    return {}
+
+
+# --------------------------------------------------------------------------- #
+# Montage tab (2 / 4 per row)
+# --------------------------------------------------------------------------- #
+def montage_tab():
+    ss = st.session_state
+    if not ss.images:
+        st.info("좌측에서 이미지를 불러오세요.")
+        return
+
+    picked = st.multiselect("이미지 선택 (순서대로 배치)", list(ss.images.keys()))
+    if not picked:
+        st.info("배치할 이미지를 2장 이상 선택하세요.")
+        return
+
+    c1, c2, c3, c4 = st.columns(4)
+    per_row = c1.radio("한 행에", [2, 4], horizontal=True)
+    crop = c2.checkbox("정보바 크롭", value=True)
+    add_sb = c3.checkbox("스케일바", value=True)
+    auto_label = c4.checkbox("패널 라벨 a,b,c…", value=True)
+
+    c5, c6, c7, c8 = st.columns(4)
+    gap = c5.slider("간격 (px)", 0, 60, 12)
+    bg_color = c6.color_picker("배경색", "#FFFFFF")
+    cell_w = c7.slider("셀 너비 (px)", 300, 1200, 640)
+    sb_len = c8.number_input("스케일바 µm", value=5.0, min_value=0.0001, step=0.5)
+
+    label_corner = st.selectbox("패널 라벨 위치", im.CORNERS, index=0)
+
+    cells = []
+    warn = []
+    for idx, name in enumerate(picked):
+        rec = ss.images[name]
+        img = rec["img"]
+        if crop:
+            img = im.crop_bottom(img, rec["strip"])
+        if add_sb:
+            if rec["um_per_px"]:
+                img = im.draw_scalebar(img, rec["um_per_px"], sb_len,
+                                       corner="bottom-right", thickness=8,
+                                       font_size=max(20, cell_w // 24))
+            else:
+                warn.append(name)
+        if auto_label:
+            img = im.draw_panel_label(
+                img, f"{LETTERS[idx]})", corner=label_corner,
+                font_size=max(20, cell_w // 14))
+        cells.append(img)
+
+    if warn:
+        st.warning("스케일바 생략 (보정 안 됨): " + ", ".join(warn))
+
+    montage = build_montage(cells, per_row, cell_w, gap, bg_color)
+    st.image(montage, caption=f"{ss.project} — {len(cells)}장", use_container_width=True)
+    st.download_button(
+        "⬇️ 몽타주 PNG 다운로드", png_bytes(montage),
+        file_name=f"{ss.project}_montage.png", mime="image/png",
+        use_container_width=True,
+    )
+
+    # batch zip of individually processed cells
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, cell in zip(picked, cells):
+            zf.writestr(f"{os.path.splitext(name)[0]}.png", png_bytes(cell))
+    st.download_button(
+        "⬇️ 개별 가공본 ZIP", buf.getvalue(),
+        file_name=f"{ss.project}_processed.zip", mime="application/zip",
+        use_container_width=True,
+    )
+
+
+def build_montage(cells, per_row, cell_w, gap, bg_color):
+    """Arrange cell images into a grid, each resized to cell_w wide."""
+    resized = []
+    for c in cells:
+        w, h = c.size
+        nh = int(h * cell_w / w)
+        resized.append(c.convert("RGB").resize((cell_w, nh)))
+    row_h = max(r.size[1] for r in resized)
+    rows = math.ceil(len(resized) / per_row)
+    total_w = per_row * cell_w + (per_row + 1) * gap
+    total_h = rows * row_h + (rows + 1) * gap
+    canvas = Image.new("RGB", (total_w, total_h), bg_color)
+    for i, r in enumerate(resized):
+        col, row = i % per_row, i // per_row
+        x = gap + col * (cell_w + gap)
+        y = gap + row * (row_h + gap) + (row_h - r.size[1]) // 2
+        canvas.paste(r, (x, y))
+    return canvas
+
+
+# --------------------------------------------------------------------------- #
+# Canvas helpers
+# --------------------------------------------------------------------------- #
+def display_size(img: Image.Image):
+    w, h = img.size
+    scale = min(1.0, DISPLAY_MAX / w)
+    return int(w * scale), int(h * scale), scale
+
+
+def last_object(canvas, obj_type):
+    if not canvas.json_data:
+        return None
+    objs = [o for o in canvas.json_data.get("objects", []) if o.get("type") == obj_type]
+    return objs[-1] if objs else None
+
+
+def bbox_len(obj):
+    """Length of a line object's bounding-box diagonal (in display px)."""
+    w = obj.get("width", 0) * obj.get("scaleX", 1)
+    h = obj.get("height", 0) * obj.get("scaleY", 1)
+    return math.hypot(w, h)
+
+
+def extract_measurements(canvas, scale, um_per_px, color, show_len):
+    """Return (measurement dicts for label drawing, table rows)."""
+    measurements, rows = [], []
+    if not canvas.json_data or um_per_px is None:
+        return measurements, rows
+    n = 0
+    for obj in canvas.json_data.get("objects", []):
+        t = obj.get("type")
+        sx, sy = obj.get("scaleX", 1), obj.get("scaleY", 1)
+        if t == "line":
+            n += 1
+            wbb, hbb = obj.get("width", 0) * sx, obj.get("height", 0) * sy
+            full_len = math.hypot(wbb, hbb) / scale
+            val = full_len * um_per_px
+            label = im.fmt_length(val)
+            lx = (obj["left"] + wbb / 2) / scale + 6
+            ly = (obj["top"] + hbb / 2) / scale + 6
+            measurements.append({"kind": "line", "label": label, "lx": lx, "ly": ly})
+            rows.append({"#": n, "유형": "길이", "값(µm)": round(val, 4),
+                         "표시": label})
+        elif t == "circle":
+            n += 1
+            r_disp = obj.get("radius", 0) * sx
+            r_full = r_disp / scale
+            val = 2 * r_full * um_per_px
+            label = im.fmt_length(val)
+            cx = (obj["left"] + r_disp) / scale
+            cy = (obj["top"] + r_disp) / scale
+            measurements.append({"kind": "circle", "label": label,
+                                 "lx": cx + r_full * 0.4, "ly": cy - r_full * 0.4})
+            rows.append({"#": n, "유형": "지름", "값(µm)": round(val, 4),
+                         "표시": label})
+    return measurements, rows
+
+
+# --------------------------------------------------------------------------- #
+# Main
+# --------------------------------------------------------------------------- #
+def main():
+    init_state()
+    st.title("🔬 SEM analyzer")
+    sidebar()
+    tab1, tab2 = st.tabs(["🖼 단일 편집 · 측정", "🔲 몽타주 (2/4장)"])
+    with tab1:
+        single_tab()
+    with tab2:
+        montage_tab()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# OMC / tooling state
+.omc/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Test outputs / sample data
+output/
+*.png
+!docs/*.png

@@ -1,0 +1,6 @@
+streamlit>=1.30
+streamlit-drawable-canvas>=0.9.3
+opencv-python-headless>=4.8
+pandas>=2.0
+pillow>=10.0
+numpy>=1.24
