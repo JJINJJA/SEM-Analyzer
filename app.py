@@ -62,6 +62,14 @@ IMG_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp")
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 
 
+def _rerun():
+    """Rerun the script (st.rerun on newer Streamlit, experimental_rerun on 1.26)."""
+    if hasattr(st, "rerun"):
+        st.rerun()
+    else:
+        st.experimental_rerun()
+
+
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
@@ -97,25 +105,23 @@ def add_image(name: str, img: Image.Image, meta: dict | None):
     st.session_state.textboxes.setdefault(name, [])
 
 
-def image_card_selector(ss):
-    """Thumbnail card grid for picking the active image (replaces a dropdown)."""
+def sidebar_image_picker(ss):
+    """Clickable thumbnail picker (rendered in the sidebar); sets ss.sel_name."""
     names = list(ss.images.keys())
     ss.setdefault("sel_name", names[0])
     if ss.sel_name not in names:
         ss.sel_name = names[0]
-    with st.expander(f"🖼 이미지 선택:  {ss.sel_name}   (총 {len(names)}개)",
-                     expanded=False):
-        per_row = 6
-        for i in range(0, len(names), per_row):
-            cols = st.columns(per_row)
-            for col, nm in zip(cols, names[i:i + per_row]):
-                rec = ss.images[nm]
-                col.image(rec.get("thumb", rec["img"]), use_column_width=True)
-                mark = "🔵 " if nm == ss.sel_name else ("✅ " if rec["um_per_px"] else "⚠️ ")
-                if col.button(f"{mark}{nm}", key=f"pick_{nm}", use_container_width=True):
-                    ss.sel_name = nm
-                    st.rerun()
-    return ss.sel_name
+    st.caption(f"이미지 {len(names)}개 — 클릭해 선택")
+    per_row = 2
+    for i in range(0, len(names), per_row):
+        cols = st.columns(per_row)
+        for col, nm in zip(cols, names[i:i + per_row]):
+            rec = ss.images[nm]
+            col.image(rec.get("thumb", rec["img"]), use_column_width=True)
+            mark = "🔵" if nm == ss.sel_name else ("✅" if rec["um_per_px"] else "⚠️")
+            if col.button(f"{mark} {nm}", key=f"pick_{nm}", use_container_width=True):
+                ss.sel_name = nm
+                _rerun()
 
 
 # --------------------------------------------------------------------------- #
@@ -148,20 +154,37 @@ def pick_folder_dialog():
     except Exception:
         pass
 
-    # Run as a .ps1 file (avoids command-line quoting issues). A SetForegroundWindow
-    # P/Invoke on a top-most owner form forces the dialog in front of the browser.
+    # Run as a .ps1 file (avoids command-line quoting). Windows blocks a background
+    # process from stealing focus, so the dialog opens behind the browser. We use
+    # the AttachThreadInput trick to attach to the foreground thread's input queue,
+    # which lets SetForegroundWindow actually bring the (tiny off-screen, top-most)
+    # owner — and thus its modal folder dialog — to the front.
     # The path is written WITHOUT a BOM so it stays a valid filesystem path.
     script = (
         'Add-Type -AssemblyName System.Windows.Forms\n'
         'Add-Type @"\n'
         'using System;\n'
         'using System.Runtime.InteropServices;\n'
-        'public class Fg { [DllImport("user32.dll")] '
-        'public static extern bool SetForegroundWindow(IntPtr h); }\n'
+        'public class Win {\n'
+        '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();\n'
+        '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);\n'
+        '  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();\n'
+        '  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool f);\n'
+        '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);\n'
+        '  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);\n'
+        '  public static void Force(IntPtr h) {\n'
+        '    uint fg = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);\n'
+        '    uint cur = GetCurrentThreadId();\n'
+        '    if (fg != cur) AttachThreadInput(cur, fg, true);\n'
+        '    BringWindowToTop(h); SetForegroundWindow(h);\n'
+        '    if (fg != cur) AttachThreadInput(cur, fg, false);\n'
+        '  }\n'
+        '}\n'
         '"@\n'
         '$o = New-Object System.Windows.Forms.Form\n'
-        '$o.TopMost = $true; $o.ShowInTaskbar = $false; $o.Opacity = 0\n'
-        '$o.Show(); $o.Activate(); [Fg]::SetForegroundWindow($o.Handle) | Out-Null\n'
+        "$o.TopMost = $true; $o.ShowInTaskbar = $false; $o.StartPosition = 'Manual'\n"
+        '$o.Left = -3000; $o.Top = -3000; $o.Width = 1; $o.Height = 1\n'
+        '$o.Show(); [Win]::Force($o.Handle)\n'
         '$d = New-Object System.Windows.Forms.FolderBrowserDialog\n'
         "$d.Description = 'Select SEM image folder'\n"
         '$r = $d.ShowDialog($o)\n'
@@ -325,13 +348,11 @@ def sidebar():
 
         if ss.images:
             st.divider()
-            st.caption(f"로드됨: {len(ss.images)}개")
-            for name, rec in ss.images.items():
-                cal = "✅" if rec["um_per_px"] else "⚠️"
-                st.write(f"{cal} {name}")
+            sidebar_image_picker(ss)
             if st.button("🗑 전체 비우기", use_container_width=True):
                 ss.images, ss.textboxes = {}, {}
-                st.rerun()
+                ss.pop("sel_name", None)
+                _rerun()
 
 
 # --------------------------------------------------------------------------- #
@@ -381,7 +402,11 @@ def single_tab():
 
     inject_undo_shortcut()
 
-    name = image_card_selector(ss)
+    names = list(ss.images.keys())
+    ss.setdefault("sel_name", names[0])
+    if ss.sel_name not in names:
+        ss.sel_name = names[0]
+    name = ss.sel_name
     rec = ss.images[name]
     meta = rec["meta"]
 
@@ -425,7 +450,7 @@ def single_tab():
             up, strip = auto_calibrate(rec["img"], meta)
             if up:
                 rec["um_per_px"], rec["strip"] = up, strip
-                st.rerun()
+                _rerun()
             elif not has_meta:
                 st.error("메타데이터(.txt)가 없어 자동 보정 불가 — .txt를 함께 업로드하거나 "
                          "'폴더 경로' 모드를 쓰세요. 지금은 수동 보정을 사용하세요.")
@@ -452,7 +477,7 @@ def single_tab():
                     px = bbox_len(obj) / cal_scale
                     rec["um_per_px"] = known / px
                     st.success(f"보정 완료: {known} µm = {px:.1f} px")
-                    st.rerun()
+                    _rerun()
                 else:
                     st.error("선을 먼저 그어주세요.")
 
@@ -577,13 +602,13 @@ def textbox_controls(name):
                 ss.textboxes[name].append(
                     {"text": txt, "x_frac": xf, "y_frac": yf,
                      "size": size, "color": color, "bg": bgbox})
-                st.rerun()
+                _rerun()
         for i, b in enumerate(list(ss.textboxes[name])):
             cols = st.columns([5, 1])
             cols[0].write(f"“{b['text']}”")
             if cols[1].button("✖", key=f"deltext_{name}_{i}"):
                 ss.textboxes[name].pop(i)
-                st.rerun()
+                _rerun()
     return {}
 
 
