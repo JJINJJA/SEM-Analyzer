@@ -119,7 +119,7 @@ def sidebar_image_picker(ss, mode):
     ss.montage_order = [n for n in ss.montage_order if n in names]
 
     if mode == "montage":
-        st.caption(f"클릭 = 몽타주에 추가/제거 (순서대로) · 선택 {len(ss.montage_order)}장")
+        st.caption(f"클릭 = Figure에 추가/제거 (순서대로) · 선택 {len(ss.montage_order)}장")
     else:
         st.caption(f"이미지 {len(names)}개 — 클릭해 선택")
 
@@ -370,8 +370,8 @@ def sidebar():
         if ss.images:
             st.divider()
             mode_label = st.radio(
-                "화면", ["🖼 단일 편집·측정", "🔲 몽타주 (Fig)"], key="mode_label")
-            ss.mode = "montage" if "몽타주" in mode_label else "single"
+                "화면", ["🖼 단일 편집·측정", "🔲 Figures (2개 이상)"], key="mode_label")
+            ss.mode = "montage" if "Figures" in mode_label else "single"
             sidebar_image_picker(ss, ss.mode)
             if st.button("🗑 전체 비우기", use_container_width=True):
                 for k in ("images", "textboxes"):
@@ -531,6 +531,7 @@ def single_tab():
         bg = compose_background(rec, opts)
         cw, ch, scale = display_size(bg)
         draw_key = f"drawing_{name}"
+        img_key = f"imgdata_{name}"
         ss.setdefault(draw_key, None)
         canvas = st_canvas(
             background_image=bg, drawing_mode=mode_map[mode_kr],
@@ -539,27 +540,31 @@ def single_tab():
             fill_color="#00000000", width=cw, height=ch,
             key=f"main_{name}_{crop}_{strip}", update_streamlit=False,
         )
-        # Persist drawings so they survive mode switches / reruns / crop changes.
+        # update_streamlit=False keeps drawing smooth but does not auto-rerun, so
+        # persist the latest canvas state and refresh measurements on demand.
         if canvas.json_data is not None:
             ss[draw_key] = canvas.json_data
-        st.caption("그린 뒤 마우스를 떼면 측정값이 갱신됩니다 · 실행취소 **Ctrl+Z**")
+        if canvas.image_data is not None:
+            ss[img_key] = canvas.image_data
 
-        measurements, rows = extract_measurements(
-            canvas, scale, rec["um_per_px"], stroke_color, show_len)
+        b1, b2 = st.columns([1, 2.2])
+        b1.button("📐 측정 / 미리보기 갱신")  # the click triggers a rerun
+        b2.caption("선·원을 그린 뒤 이 버튼을 누르면 길이가 계산됩니다 · 취소 **Ctrl+Z**")
+
+        measurements, rows = extract_measurements(ss[draw_key], scale, rec["um_per_px"])
         if rows:
             st.markdown("##### 측정 결과")
-            df = pd.DataFrame(rows)
-            st.dataframe(df, use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
         elif rec["um_per_px"] is None:
             st.info("측정값(µm)을 보려면 먼저 스케일 보정을 하세요.")
 
-        # ---- export ----
+        # ---- export & preview ----
         st.markdown("##### 5. 출력")
-        final = im.composite_canvas(bg, canvas.image_data, scale)
+        final = im.composite_canvas(bg, ss.get(img_key), scale)
         if show_len:
             final = im.draw_measurement_labels(final, measurements, stroke_color)
         if rows and show_len:
-            st.image(final, caption="📐 측정 길이가 표시된 결과 (다운로드 PNG와 동일)",
+            st.image(final, caption="📐 측정 길이가 선 위에 표시된 결과 (다운로드 PNG와 동일)",
                      use_column_width=True)
         st.download_button(
             "⬇️ PNG 다운로드", png_bytes(final),
@@ -652,12 +657,15 @@ def montage_tab():
 
     picked = list(ss.get("montage_order", []))
     if not picked:
-        st.info("좌측 사이드바에서 썸네일을 **클릭**해 몽타주에 넣을 이미지를 순서대로 추가하세요.")
+        st.info("좌측 사이드바에서 썸네일을 **클릭**해 Figure에 넣을 이미지를 순서대로 추가하세요.")
         return
     st.caption("배치 순서:  " + "   ".join(f"{i + 1}. {n}" for i, n in enumerate(picked)))
 
     c1, c2, c3, c4 = st.columns(4)
-    per_row = c1.radio("한 행에", [2, 4], horizontal=True)
+    per_row = int(c1.number_input("한 행 칸 수 (열)", min_value=1, max_value=10,
+                                  value=min(2, len(picked)), step=1))
+    rows_n = math.ceil(len(picked) / per_row)
+    c1.caption(f"= {rows_n} × {per_row} 배열")
     crop = c2.checkbox("정보바 크롭", value=True)
     add_sb = c3.checkbox("스케일바", value=True)
     auto_label = c4.checkbox("패널 라벨 a,b,c…", value=True)
@@ -706,8 +714,8 @@ def montage_tab():
     montage = build_montage(cells, per_row, cell_w, gap, bg_color)
     st.image(montage, caption=f"{ss.project} — {len(cells)}장", use_column_width=True)
     st.download_button(
-        "⬇️ 몽타주 PNG 다운로드", png_bytes(montage),
-        file_name=f"{ss.project}_montage.png", mime="image/png",
+        "⬇️ Figure PNG 다운로드", png_bytes(montage),
+        file_name=f"{ss.project}_figure.png", mime="image/png",
         use_container_width=True,
     )
 
@@ -766,13 +774,13 @@ def bbox_len(obj):
     return math.hypot(w, h)
 
 
-def extract_measurements(canvas, scale, um_per_px, color, show_len):
-    """Return (measurement dicts for label drawing, table rows)."""
+def extract_measurements(json_data, scale, um_per_px):
+    """Parse fabric json -> (label dicts with position+angle, table rows)."""
     measurements, rows = [], []
-    if not canvas.json_data or um_per_px is None:
+    if not json_data or um_per_px is None:
         return measurements, rows
     n = 0
-    for obj in canvas.json_data.get("objects", []):
+    for obj in json_data.get("objects", []):
         t = obj.get("type")
         sx, sy = obj.get("scaleX", 1), obj.get("scaleY", 1)
         if t == "line":
@@ -781,23 +789,25 @@ def extract_measurements(canvas, scale, um_per_px, color, show_len):
             full_len = math.hypot(wbb, hbb) / scale
             val = full_len * um_per_px
             label = im.fmt_length(val)
-            lx = (obj["left"] + wbb / 2) / scale + 6
-            ly = (obj["top"] + hbb / 2) / scale + 6
-            measurements.append({"kind": "line", "label": label, "lx": lx, "ly": ly})
-            rows.append({"#": n, "유형": "길이", "값(µm)": round(val, 4),
-                         "표시": label})
+            mx = (obj.get("left", 0) + wbb / 2) / scale
+            my = (obj.get("top", 0) + hbb / 2) / scale
+            dx = obj.get("x2", 0) - obj.get("x1", 0)
+            dy = obj.get("y2", 0) - obj.get("y1", 0)
+            angle = math.degrees(math.atan2(dy, dx))
+            measurements.append({"kind": "line", "label": label,
+                                 "mx": mx, "my": my, "angle": angle})
+            rows.append({"#": n, "유형": "길이", "값(µm)": round(val, 4), "표시": label})
         elif t == "circle":
             n += 1
             r_disp = obj.get("radius", 0) * sx
             r_full = r_disp / scale
             val = 2 * r_full * um_per_px
             label = im.fmt_length(val)
-            cx = (obj["left"] + r_disp) / scale
-            cy = (obj["top"] + r_disp) / scale
+            cx = (obj.get("left", 0) + r_disp) / scale
+            cy = (obj.get("top", 0) + r_disp) / scale
             measurements.append({"kind": "circle", "label": label,
-                                 "lx": cx + r_full * 0.4, "ly": cy - r_full * 0.4})
-            rows.append({"#": n, "유형": "지름", "값(µm)": round(val, 4),
-                         "표시": label})
+                                 "mx": cx, "my": cy - r_full - 6, "angle": 0})
+            rows.append({"#": n, "유형": "지름", "값(µm)": round(val, 4), "표시": label})
     return measurements, rows
 
 
@@ -806,6 +816,12 @@ def extract_measurements(canvas, scale, um_per_px, color, show_len):
 # --------------------------------------------------------------------------- #
 def main():
     init_state()
+    # Widen the sidebar ~1.5x (default is ~21rem).
+    st.markdown(
+        "<style>section[data-testid='stSidebar']{width:32rem !important;}"
+        "section[data-testid='stSidebar'] > div{width:32rem !important;}</style>",
+        unsafe_allow_html=True,
+    )
     st.title("🔬 SEM analyzer")
     sidebar()
     if st.session_state.get("mode", "single") == "montage":

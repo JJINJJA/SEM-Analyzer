@@ -302,14 +302,36 @@ def draw_measurement_labels(
     color: str = "#00FF00",
     font_size: int = 28,
 ) -> Image.Image:
-    """Draw measurement text labels at their (lx, ly) anchors in image coords."""
+    """Draw measurement labels — line labels are rotated parallel to the line."""
     out = to_rgba(img)
-    draw = ImageDraw.Draw(out)
     font = get_font(font_size)
     for m in measurements:
-        if m.get("label") and "lx" in m and "ly" in m:
-            _text_with_halo(draw, (m["lx"], m["ly"]), m["label"], font, color)
+        if not m.get("label") or "mx" not in m:
+            continue
+        angle = m.get("angle", 0.0)
+        # keep text upright/readable: fold angle into (-90, 90]
+        while angle > 90:
+            angle -= 180
+        while angle <= -90:
+            angle += 180
+        _draw_rotated_text(out, (m["mx"], m["my"]), m["label"], font, color, angle,
+                           offset=font_size * 0.7)
     return out
+
+
+def _draw_rotated_text(base, center, text, font, fill, angle_deg, offset=18):
+    """Render haloed text rotated by angle_deg, offset perpendicular above center."""
+    measure = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    bb = measure.textbbox((0, 0), text, font=font)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    pad = 6
+    tile = Image.new("RGBA", (tw + 2 * pad, th + 2 * pad), (0, 0, 0, 0))
+    _text_with_halo(ImageDraw.Draw(tile), (pad - bb[0], pad - bb[1]), text, font, fill)
+    rot = tile.rotate(-angle_deg, expand=True, resample=Image.BICUBIC)
+    rad = math.radians(angle_deg)
+    cx = center[0] + math.sin(rad) * offset
+    cy = center[1] - math.cos(rad) * offset
+    base.alpha_composite(rot, (int(cx - rot.width / 2), int(cy - rot.height / 2)))
 
 
 def composite_canvas(bg: Image.Image, canvas_rgba: np.ndarray, scale: float) -> Image.Image:
