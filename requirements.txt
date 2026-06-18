@@ -1,5 +1,7 @@
-streamlit>=1.30
-streamlit-drawable-canvas>=0.9.3
+# streamlit pinned: drawable-canvas 0.9.3 is sensitive to Streamlit internals
+# (see the image_to_url shim in app.py). 1.58.0 is the smoke-tested combo.
+streamlit==1.58.0
+streamlit-drawable-canvas==0.9.3
 opencv-python-headless>=4.8
 pandas>=2.0
 pillow>=10.0
