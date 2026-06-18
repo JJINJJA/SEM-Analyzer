@@ -8,6 +8,54 @@ publication-ready figure panels — all in the browser.
 Originally built for Hitachi S-4700 micrographs (with `.txt` metadata sidecars),
 but works with any image once a scale is set manually.
 
+---
+
+## 🇰🇷 한국어 사용법
+
+### 설치 없이 바로 쓰기 (Windows · 권장)
+
+1. **[Releases](https://github.com/JJINJJA/SEM-Analyzer/releases/latest)** 에서
+   `SEM-analyzer-v1.0.0-windows.zip` 을 다운로드합니다.
+2. 압축을 풀고 — **폴더 통째로** 둔 채 — `SEM-analyzer.exe` 를 더블클릭합니다.
+   - ⚠️ `.exe` 파일 하나만 빼내면 동작하지 않습니다 (폴더 전체가 필요).
+   - SmartScreen 경고가 뜨면 **추가 정보 → 실행** (서명 안 된 자체 빌드라 그렇습니다).
+3. 검은 콘솔 창이 뜨고 잠시 후 브라우저에 앱이 자동으로 열립니다. (창을 닫으면 종료)
+
+> 인터넷 없이 동작하며, 올린 이미지가 PC 밖으로 나가지 않습니다.
+
+### 사용 순서
+
+1. **이미지 불러오기** — 좌측 패널에서 ‘폴더 경로’ 또는 ‘파일 업로드’. 같은 이름의
+   `.txt` 메타데이터가 있으면 배율·스케일바를 자동 인식합니다.
+2. **스케일 보정** — ‘자동 보정’(메타데이터+스케일바 검출) 또는 ‘수동 보정’(스케일바
+   위에 선 긋기). 보정해야 µm 단위로 측정됩니다.
+3. **측정** — ‘직선’(길이)·‘원’(지름)을 골라 이미지 위에 그리면 값이 자동 계산되어
+   **선 중앙**에 표시되고 아래 표에 누적됩니다.
+4. **편집** — ‘선택/편집’ 모드에서 개체 클릭→이동·크기 조절. 삭제는 캔버스 아래
+   `↩️ 마지막 개체 삭제` / `🗑 전체 삭제` 버튼 또는 `Delete` 키, 되돌리기 `Ctrl+Z`.
+5. **논문 Fig 요소** — 스케일바 자동 그리기, 패널 라벨(a, b, c…), 텍스트 박스 추가.
+6. **크롭** — 하단 장비 정보바 잘라내기.
+7. **내보내기** — ‘PNG 다운로드’(주석 포함 이미지), ‘측정값 CSV’(수치 데이터).
+8. **몽타주** — 여러 이미지를 한 장으로 배치해 비교용 그림 제작.
+
+### ⚠️ 주의
+
+현재 **히타치(Hitachi) SEM 장비** 이미지로만 실제 검증되었습니다. 다른 제조사 장비
+이미지는 아직 적용해보지 않아 **정상 작동을 보장할 수 없습니다** (특히 메타데이터
+자동 인식·스케일바 자동 검출). 다른 장비 이미지는 ‘수동 보정’을 쓰고 결과를 직접
+확인하세요.
+
+### 개발자용 (소스로 실행)
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+`.exe` 직접 빌드 방법은 [PACKAGING.md](PACKAGING.md) 를 참고하세요.
+
+---
+
 ## Features
 
 - **Scale calibration**
