@@ -13,6 +13,7 @@ import zipfile
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from PIL import Image
 
 # --- Compatibility shim for streamlit-drawable-canvas on newer Streamlit ------
@@ -203,6 +204,42 @@ def sidebar():
 
 
 # --------------------------------------------------------------------------- #
+# Keyboard shortcuts (Ctrl+Z undo / Ctrl+Shift+Z / Ctrl+Y redo)
+# --------------------------------------------------------------------------- #
+# drawable-canvas has no key bindings, but its toolbar renders icon <img>s in
+# the order [download, undo, redo, reset]. We bind keys on the parent document
+# and click the matching toolbar image inside the canvas iframe.
+_UNDO_JS = """
+<script>
+(function () {
+  const doc = window.parent.document;
+  if (doc.__semUndoBound) return;
+  doc.__semUndoBound = true;
+  doc.addEventListener("keydown", function (e) {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const z = (e.key === "z" || e.key === "Z");
+    const y = (e.key === "y" || e.key === "Y");
+    if (!z && !y) return;
+    const redo = (z && e.shiftKey) || y;
+    e.preventDefault();
+    doc.querySelectorAll("iframe").forEach(function (f) {
+      try {
+        const idoc = f.contentWindow.document;
+        const imgs = idoc.querySelectorAll('img[src^="data:image"]');
+        if (imgs.length >= 3) { (redo ? imgs[2] : imgs[1]).click(); }
+      } catch (err) {}
+    });
+  }, true);
+})();
+</script>
+"""
+
+
+def inject_undo_shortcut():
+    components.html(_UNDO_JS, height=0)
+
+
+# --------------------------------------------------------------------------- #
 # Single edit / measure tab
 # --------------------------------------------------------------------------- #
 def single_tab():
@@ -210,6 +247,8 @@ def single_tab():
     if not ss.images:
         st.info("좌측에서 이미지를 불러오세요.")
         return
+
+    inject_undo_shortcut()
 
     name = st.selectbox("이미지 선택", list(ss.images.keys()))
     rec = ss.images[name]
@@ -225,23 +264,39 @@ def single_tab():
     if info:
         st.caption(" · ".join(info))
 
+    # ---- top drawing toolbar (above the canvas) ----
+    mode_map = {"직선": "line", "원": "circle", "자유": "freedraw"}
+    tb = st.columns([1.7, 1, 1.2, 1.1, 2.2])
+    mode_kr = tb[0].radio("✏️ 그리기 모드", list(mode_map), horizontal=True)
+    stroke_color = tb[1].color_picker("선 색", "#00FF00")
+    stroke_width = tb[2].slider("굵기", 1, 12, 3)
+    show_len = tb[3].checkbox("길이/지름 표시", value=True)
+    tb[4].caption("↩️ **Ctrl+Z** 실행취소\n\n↪️ **Ctrl+Shift+Z** 다시실행")
+
     left, right = st.columns([3, 2])
 
-    # ---- right column: controls ----
+    # ---- right column: configuration ----
     with right:
         st.markdown("##### 1. 스케일 보정")
+        has_meta = bool(meta.get("micron_marker_um"))
         if rec["um_per_px"]:
             st.success(f"보정됨: {rec['um_per_px'] * 1000:.3f} nm/px "
                        f"({1 / rec['um_per_px']:.2f} px/µm)")
+        elif not has_meta:
+            st.warning("메타데이터(.txt) 없음 — 같은 이름의 .txt를 함께 업로드하거나 "
+                       "'폴더 경로' 모드를 쓰면 자동 보정됩니다. 또는 아래 수동 보정.")
         else:
-            st.warning("보정 필요 — 수동 보정을 사용하세요.")
+            st.warning("보정 필요 — 자동 보정 또는 수동 보정을 사용하세요.")
         if st.button("🔄 자동 보정 (메타데이터+스케일바)"):
             up, strip = auto_calibrate(rec["img"], meta)
             if up:
                 rec["um_per_px"], rec["strip"] = up, strip
                 st.rerun()
+            elif not has_meta:
+                st.error("메타데이터(.txt)가 없어 자동 보정 불가 — .txt를 함께 업로드하거나 "
+                         "'폴더 경로' 모드를 쓰세요. 지금은 수동 보정을 사용하세요.")
             else:
-                st.error("자동 보정 실패 — 수동 보정을 사용하세요.")
+                st.error("스케일바 자동 검출 실패 — 수동 보정을 사용하세요.")
 
         with st.expander("✍️ 수동 보정 (스케일바에 선 긋기)"):
             known = st.number_input(
@@ -272,16 +327,11 @@ def single_tab():
         strip = st.number_input("자를 높이 (px)", value=int(rec["strip"]),
                                 min_value=0, step=1) if crop else 0
 
-        st.markdown("##### 3. 그리기")
-        mode_kr = st.radio("모드", ["직선", "원", "자유"], horizontal=True)
-        mode_map = {"직선": "line", "원": "circle", "자유": "freedraw"}
-        stroke_color = st.color_picker("선 색", "#00FF00")
-        stroke_width = st.slider("선 굵기", 1, 12, 3)
-        show_len = st.checkbox("길이/지름 표시", value=True)
-
-        st.markdown("##### 4. 논문 Fig 요소")
-        sb_on = st.checkbox("새 스케일바 추가", value=False)
-        sb_opts = scalebar_controls(meta) if sb_on else {}
+        st.markdown("##### 3. 논문 Fig 요소  ⭐")
+        sb_on = st.checkbox("스케일바 자동 그리기", value=bool(rec["um_per_px"]))
+        if sb_on and not rec["um_per_px"]:
+            st.warning("스케일바는 스케일 보정 후 그려집니다 (1번 보정 먼저).")
+        sb_opts = scalebar_controls(meta, rec) if sb_on else {}
         panel_opts = panel_controls(name)
         box_opts = textbox_controls(name)
 
@@ -299,8 +349,9 @@ def single_tab():
             background_image=bg, drawing_mode=mode_map[mode_kr],
             stroke_width=stroke_width, stroke_color=stroke_color,
             fill_color="#00000000", width=cw, height=ch,
-            key=f"main_{name}_{crop}_{strip}", update_streamlit=True,
+            key=f"main_{name}_{crop}_{strip}", update_streamlit=False,
         )
+        st.caption("그린 뒤 마우스를 떼면 측정값이 갱신됩니다 · 실행취소 **Ctrl+Z**")
 
         measurements, rows = extract_measurements(
             canvas, scale, rec["um_per_px"], stroke_color, show_len)
@@ -308,8 +359,8 @@ def single_tab():
             st.markdown("##### 측정 결과")
             df = pd.DataFrame(rows)
             st.dataframe(df, use_container_width=True, hide_index=True)
-        elif rec["um_per_px"] is None and mode_kr in ("직선", "원"):
-            st.info("측정값을 보려면 먼저 스케일 보정을 하세요.")
+        elif rec["um_per_px"] is None:
+            st.info("측정값(µm)을 보려면 먼저 스케일 보정을 하세요.")
 
         # ---- export ----
         st.markdown("##### 5. 출력")
@@ -330,10 +381,24 @@ def single_tab():
             )
 
 
-def scalebar_controls(meta):
+def nice_scalebar_um(um_per_px, img_w):
+    """A clean scale-bar length (~20% of image width), rounded to 1/2/5×10^n."""
+    target = img_w * um_per_px / 5.0
+    if target <= 0:
+        return 5.0
+    exp = math.floor(math.log10(target))
+    base = target / (10 ** exp)
+    nice = 1 if base < 1.5 else 2 if base < 3.5 else 5 if base < 7.5 else 10
+    return nice * (10 ** exp)
+
+
+def scalebar_controls(meta, rec):
+    upp = rec.get("um_per_px")
+    default_len = (nice_scalebar_um(upp, rec["img"].size[0]) if upp
+                   else float(meta.get("micron_marker_um") or 5.0))
     c1, c2 = st.columns(2)
     length = c1.number_input("스케일바 길이 (µm)",
-                             value=float(meta.get("micron_marker_um") or 5.0),
+                             value=float(default_len),
                              min_value=0.0001, step=0.5, format="%.3f")
     corner = c2.selectbox("위치", im.CORNERS, index=3, key="sb_corner")
     color = c1.color_picker("색", "#FFFFFF", key="sb_color")
